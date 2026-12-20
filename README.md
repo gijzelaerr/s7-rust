@@ -15,7 +15,8 @@ dependencies:
 - reads and writes typed tags in PLC4X (`DB1.DBX0.0:BOOL`, `DB1:10:REAL[5]`) and nodeS7 (`DB1,I4`) syntax,
   and batches several tags with python-snap7's read optimizer
 - talks to LOGO! 0BA7/0BA8 VM addresses (`VW20`, `V10.3`), to S7-200 controllers over PPI on any serial
-  port, and encodes and reads Partner (BSEND/USEND) and PROFINET DCP discovery frames
+  port, exchanges BSEND/BRCV and USEND/URCV data with a peer as an active or passive `Partner`, and
+  encodes and reads PROFINET DCP discovery frames
 - runs a server emulator (`s7::server::Server`) with python-snap7's behaviour, for tests without a PLC
 
 Every codec is checked against the [s7-lean](https://github.com/gijzelaerr/s7-lean) conformance corpus, and

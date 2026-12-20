@@ -245,6 +245,35 @@ impl IsoConnection {
         Ok(conn)
     }
 
+    /// Answer the COTP connection request a peer sends on an accepted `stream` (the passive
+    /// side), as python-snap7's `Partner._handle_cotp_cr` does: the confirmation echoes the
+    /// peer's source reference and offers 1024-byte TPDUs.
+    pub fn accept(stream: TcpStream, receive_timeout: Duration) -> Result<IsoConnection, Error> {
+        stream.set_nodelay(true).map_err(Error::Io)?;
+        stream
+            .set_read_timeout(Some(receive_timeout))
+            .map_err(Error::Io)?;
+        stream
+            .set_write_timeout(Some(receive_timeout))
+            .map_err(Error::Io)?;
+        let mut conn = IsoConnection {
+            stream,
+            peer_reference: 0,
+            tpdu_size: 1024,
+        };
+        let cr = conn.read_tpkt()?;
+        let [_, COTP_CR, _, _, s1, s2, _, ..] = cr[..] else {
+            return Err(Error::Connection(
+                "expected a COTP connection request".into(),
+            ));
+        };
+        conn.peer_reference = u16::from_be_bytes([s1, s2]);
+        let [d1, d2] = conn.peer_reference.to_be_bytes();
+        let cc = [9, COTP_CC, d1, d2, 0x00, 0x01, 0x00, 0xc0, 0x01, 0x0a];
+        conn.write_all(&encode_tpkt(&cc)?)?;
+        Ok(conn)
+    }
+
     pub fn set_receive_timeout(&self, timeout: Duration) -> Result<(), Error> {
         self.stream
             .set_read_timeout(Some(timeout))
