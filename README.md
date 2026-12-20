@@ -16,9 +16,10 @@ dependencies:
   and batches several tags with python-snap7's read optimizer
 - talks to LOGO! 0BA7/0BA8 VM addresses (`VW20`, `V10.3`), to S7-200 controllers over PPI on any serial
   port, and encodes and reads Partner (BSEND/USEND) and PROFINET DCP discovery frames
+- runs a server emulator (`s7::server::Server`) with python-snap7's behaviour, for tests without a PLC
 
 Every codec is checked against the [s7-lean](https://github.com/gijzelaerr/s7-lean) conformance corpus, and
-the client against python-snap7's server emulator.
+the client and server emulator against python-snap7's.
 
 > [!WARNING]
 > This is an unofficial implementation, not a Siemens product, and it has been tested against the

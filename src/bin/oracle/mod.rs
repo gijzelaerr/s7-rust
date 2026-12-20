@@ -1,6 +1,7 @@
 //! The verdict for one oracle request line.
 
 mod devices;
+mod server;
 mod tags;
 
 use s7::blocks::{self, BlockType};
@@ -396,5 +397,6 @@ pub fn run(line: &str) -> String {
     run_core(&parts)
         .or_else(|| tags::run(&parts))
         .or_else(|| devices::run(&parts))
+        .or_else(|| server::run(&parts))
         .unwrap_or_else(|| REJECT.into())
 }
