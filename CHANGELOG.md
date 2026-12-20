@@ -11,3 +11,5 @@
   the PPI exchange and `PpiClient` for S7-200; PROFINET DCP Identify requests and responses.
 - `server::Server`, a TCP server emulator ported from python-snap7's (read/write, setup, USER_DATA, CPU
   control, upload and download), and the `emulator` example.
+- `partner::Partner`: an active or passive peer that sends and receives BSEND blocks and USEND frames over
+  ISO on TCP, tested against python-snap7's `Partner`.

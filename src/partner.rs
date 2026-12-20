@@ -4,9 +4,15 @@
 //!
 //! BSEND data travels in USERDATA PDUs of function group 6. A block longer than one PDU is
 //! split into data units, each acknowledged before the next is sent. USEND frames carry one
-//! to four data blocks in one PDU, without acknowledgement.
+//! to four data blocks in one PDU, without acknowledgement. [`Partner`] runs both over an
+//! ISO-on-TCP connection.
 
-use crate::error::DecodeError;
+use std::net::TcpListener;
+use std::time::Duration;
+
+use crate::error::{DecodeError, Error};
+use crate::s7;
+use crate::transport::{IsoConnection, IsoSettings, Tsap};
 
 fn be16(n: u16) -> [u8; 2] {
     n.to_be_bytes()
@@ -505,5 +511,331 @@ impl RecvState {
             }
         }
         Ok(Outcome::Incomplete)
+    }
+}
+
+/// Settings of a [`Partner`] connection.
+#[derive(Debug, Clone)]
+pub struct PartnerOptions {
+    /// The TCP port (102 on a PLC; python-snap7's `Partner` uses 1102).
+    pub port: u16,
+    pub local_tsap: u16,
+    pub remote_tsap: u16,
+    /// The PDU length proposed (active) or accepted at most (passive): 480.
+    pub pdu_length: u16,
+    /// The R-ID that BSEND and USEND frames carry.
+    pub r_id: u32,
+    pub connect_timeout: Duration,
+    pub receive_timeout: Duration,
+}
+
+impl Default for PartnerOptions {
+    fn default() -> Self {
+        PartnerOptions {
+            port: 102,
+            local_tsap: 0x0100,
+            remote_tsap: 0x0102,
+            pdu_length: 480,
+            r_id: 0,
+            connect_timeout: Duration::from_secs(5),
+            receive_timeout: Duration::from_secs(5),
+        }
+    }
+}
+
+/// What [`Partner::b_recv`] received.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Received {
+    /// A whole BSEND block.
+    Block { r_id: u32, data: Vec<u8> },
+    /// A USEND frame with one to four data blocks.
+    Usend { r_id: u32, items: Vec<Vec<u8>> },
+}
+
+/// Byte and error counts, as python-snap7's `Partner.get_stats` reports them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PartnerStats {
+    pub bytes_sent: u64,
+    pub bytes_recv: u64,
+    pub send_errors: u64,
+    pub recv_errors: u64,
+}
+
+/// A connected peer-to-peer partner, python-snap7's `Partner` without its background
+/// threads: [`Partner::connect`] is the active side, [`Partner::accept`] the passive one.
+///
+/// ```no_run
+/// use s7::partner::{Partner, PartnerOptions, Received};
+///
+/// let mut partner = Partner::connect("192.168.0.10", PartnerOptions::default())?;
+/// partner.b_send(b"hello")?;
+/// if let Received::Block { data, .. } = partner.b_recv()? {
+///     println!("{data:02x?}");
+/// }
+/// # Ok::<(), s7::Error>(())
+/// ```
+#[derive(Debug)]
+pub struct Partner {
+    conn: IsoConnection,
+    pdu_length: usize,
+    r_id: u32,
+    reference: u16,
+    du_ref: u8,
+    recv_sequence: u8,
+    stats: PartnerStats,
+}
+
+fn protocol_error(message: impl Into<String>) -> Error {
+    Error::Decode(DecodeError::field(0, message))
+}
+
+impl Partner {
+    fn new(conn: IsoConnection, pdu_length: u16, r_id: u32) -> Partner {
+        Partner {
+            conn,
+            pdu_length: usize::from(pdu_length),
+            r_id,
+            reference: 0,
+            du_ref: 1,
+            recv_sequence: 1,
+            stats: PartnerStats::default(),
+        }
+    }
+
+    /// Connect to a passive partner at `host` and negotiate the PDU length.
+    pub fn connect(host: &str, options: PartnerOptions) -> Result<Partner, Error> {
+        let settings = IsoSettings {
+            local_tsap: options.local_tsap,
+            remote_tsap: Tsap::Word(options.remote_tsap),
+            connect_timeout: options.connect_timeout,
+            receive_timeout: options.receive_timeout,
+            ..IsoSettings::default()
+        };
+        let mut conn = IsoConnection::connect((host, options.port), &settings)?;
+        let setup = s7::SetupCommunication {
+            pdu_length: options.pdu_length,
+            ..Default::default()
+        };
+        conn.send(&s7::encode_setup_communication(1, &setup)?)?;
+        let reply = s7::decode_response(&conn.receive()?)?;
+        let negotiated = s7::decode_setup_communication(1, &reply)?;
+        let mut partner = Partner::new(conn, negotiated.pdu_length, options.r_id);
+        partner.reference = 1;
+        Ok(partner)
+    }
+
+    /// Wait on `listener` for an active partner, answer its connection request and its
+    /// setup communication with at most `options.pdu_length`.
+    pub fn accept(listener: &TcpListener, options: PartnerOptions) -> Result<Partner, Error> {
+        let (stream, _) = listener.accept().map_err(Error::Io)?;
+        let mut conn = IsoConnection::accept(stream, options.receive_timeout)?;
+        let job = s7::decode_job(&conn.receive()?)?;
+        let requested = match job.parameters[..] {
+            [0xf0, _, _, _, _, _, h, l, ..] => u16::from_be_bytes([h, l]),
+            _ => return Err(protocol_error("expected a setup-communication job")),
+        };
+        let negotiated = requested.min(options.pdu_length);
+        let setup = s7::SetupCommunication {
+            pdu_length: negotiated,
+            ..Default::default()
+        };
+        conn.send(&s7::encode_ack_data(
+            job.reference,
+            &setup.parameters(),
+            &[],
+        )?)?;
+        Ok(Partner::new(conn, negotiated, options.r_id))
+    }
+
+    /// The negotiated PDU length.
+    pub fn pdu_length(&self) -> usize {
+        self.pdu_length
+    }
+
+    /// The R-ID that [`Partner::b_send`] and [`Partner::u_send`] send.
+    pub fn r_id(&self) -> u32 {
+        self.r_id
+    }
+
+    pub fn set_r_id(&mut self, r_id: u32) {
+        self.r_id = r_id;
+    }
+
+    pub fn stats(&self) -> PartnerStats {
+        self.stats
+    }
+
+    pub fn set_receive_timeout(&self, timeout: Duration) -> Result<(), Error> {
+        self.conn.set_receive_timeout(timeout)
+    }
+
+    fn next_reference(&mut self) -> u16 {
+        self.reference = self.reference.wrapping_add(1);
+        if self.reference == 0 {
+            self.reference = 1;
+        }
+        self.reference
+    }
+
+    fn receive_ack(&mut self) -> Result<Ack, Error> {
+        // python-snap7 reads one more PDU when the first is not an acknowledgement.
+        let mut last = None;
+        for _ in 0..2 {
+            match Ack::decode(&self.conn.receive()?) {
+                Ok(ack) => return Ok(ack),
+                Err(e) => last = Some(e),
+            }
+        }
+        Err(Error::Decode(last.unwrap_or_else(|| {
+            DecodeError::field(0, "not a BSEND acknowledgement")
+        })))
+    }
+
+    /// Send `data` (at most 65534 bytes) to the partner's BRCV, split into acknowledged
+    /// data units as `Partner.b_send` does.
+    pub fn b_send(&mut self, data: &[u8]) -> Result<(), Error> {
+        if data.len() > 65534 {
+            self.stats.send_errors += 1;
+            return Err(Error::InvalidArgument(
+                "B_send data too long (>65534 bytes)".into(),
+            ));
+        }
+        let result = self.send_units(data);
+        match &result {
+            Ok(()) => self.stats.bytes_sent += data.len() as u64,
+            Err(_) => self.stats.send_errors += 1,
+        }
+        result
+    }
+
+    fn send_units(&mut self, data: &[u8]) -> Result<(), Error> {
+        self.du_ref = next_sequence(self.du_ref);
+        let parts = chunks(
+            self.pdu_length.saturating_sub(36),
+            self.pdu_length.saturating_sub(34),
+            data,
+        );
+        let n = parts.len();
+        let mut sequence = 0;
+        for (i, payload) in parts.into_iter().enumerate() {
+            let unit = BsendUnit {
+                pdu_ref: self.next_reference(),
+                sequence,
+                du_ref: self.du_ref,
+                last: i + 1 == n,
+                r_id: self.r_id,
+                block_length: (i == 0).then_some(data.len() as u16),
+                payload,
+            };
+            self.conn.send(&unit.encode())?;
+            let ack = self.receive_ack()?;
+            if ack.error_code != 0 {
+                return Err(protocol_error(format!(
+                    "Partner ACK error: {:#06x}",
+                    ack.error_code
+                )));
+            }
+            if ack.pdu_ref != unit.pdu_ref {
+                return Err(protocol_error(
+                    "Send failed: received wrong pdu-referenze-number",
+                ));
+            }
+            sequence = ack.sequence;
+        }
+        Ok(())
+    }
+
+    /// Send one to four data blocks to the partner's URCV in one unacknowledged frame, as
+    /// `Partner.u_send` does; they must fit one PDU.
+    pub fn u_send(&mut self, items: &[&[u8]]) -> Result<(), Error> {
+        if items.is_empty() || items.len() > 4 {
+            self.stats.send_errors += 1;
+            return Err(Error::InvalidArgument(
+                "incorrect number of data blocks".into(),
+            ));
+        }
+        let size: usize = items
+            .iter()
+            .enumerate()
+            .map(|(i, x)| {
+                let n = if i == 0 { x.len() } else { x.len() + 4 };
+                n + n % 2
+            })
+            .sum();
+        if size > self.pdu_length.saturating_sub(28) {
+            self.stats.send_errors += 1;
+            return Err(Error::InvalidArgument(
+                "U_send data too long, does not fit into one PDU".into(),
+            ));
+        }
+        let frame = UsendFrame {
+            pdu_ref: 0,
+            r_id: self.r_id,
+            items: items.iter().map(|x| x.to_vec()).collect(),
+        };
+        match self.conn.send(&frame.encode()) {
+            Ok(()) => {
+                self.stats.bytes_sent += items.iter().map(|x| x.len() as u64).sum::<u64>();
+                Ok(())
+            }
+            Err(e) => {
+                self.stats.send_errors += 1;
+                Err(e)
+            }
+        }
+    }
+
+    /// Receive one BSEND block, acknowledging each data unit, or one USEND frame, as
+    /// `Partner.b_recv` does. [`Error::Timeout`] when nothing arrives within the receive
+    /// timeout.
+    pub fn b_recv(&mut self) -> Result<Received, Error> {
+        let result = self.receive_loop();
+        match &result {
+            Ok(Received::Block { data, .. }) => self.stats.bytes_recv += data.len() as u64,
+            Ok(Received::Usend { items, .. }) => {
+                self.stats.bytes_recv += items.iter().map(|x| x.len() as u64).sum::<u64>()
+            }
+            Err(Error::Timeout) => {}
+            Err(_) => self.stats.recv_errors += 1,
+        }
+        result
+    }
+
+    fn receive_loop(&mut self) -> Result<Received, Error> {
+        let mut state = RecvState::new(self.recv_sequence);
+        loop {
+            let frame = Frame::decode(&self.conn.receive()?)?;
+            let r_id = match &frame {
+                Frame::Bsend(u) => u.r_id,
+                Frame::Usend(f) => f.r_id,
+            };
+            let outcome = state
+                .step(frame)
+                .map_err(|e| protocol_error(e.to_string()))?;
+            self.recv_sequence = state.counter;
+            for (pdu_ref, sequence) in std::mem::take(&mut state.acks) {
+                let ack = Ack {
+                    pdu_ref,
+                    sequence,
+                    error_code: 0,
+                };
+                self.conn.send(&ack.encode())?;
+            }
+            match outcome {
+                None | Some(Outcome::Incomplete) => {}
+                Some(Outcome::Block(data)) => return Ok(Received::Block { r_id, data }),
+                Some(Outcome::Usend(f)) => {
+                    return Ok(Received::Usend {
+                        r_id,
+                        items: f.items,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Close the connection.
+    pub fn close(self) {
+        self.conn.close();
     }
 }

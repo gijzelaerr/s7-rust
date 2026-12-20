@@ -30,6 +30,7 @@ EXE = ".exe" if sys.platform == "win32" else ""
 CLI = ROOT / "target" / "release" / f"s7-cli{EXE}"
 CHECK = ROOT / "target" / "release" / "examples" / f"emulator_check{EXE}"
 EMULATOR = ROOT / "target" / "release" / "examples" / f"emulator{EXE}"
+PARTNER = ROOT / "target" / "release" / "examples" / f"partner_echo{EXE}"
 
 
 def free_port() -> int:
@@ -480,8 +481,48 @@ def rust_server_against_python() -> None:
     print(f"server: all {len(want)} answers agree with python-snap7's server")
 
 
+def partner_against_python() -> None:
+    """python-snap7's active Partner exchanges BSEND blocks and USEND frames with the Rust partner."""
+    from snap7.partner import Partner
+
+    echo = subprocess.Popen([str(PARTNER)], stdout=subprocess.PIPE, text=True)
+    partner = Partner(active=True)
+    try:
+        assert echo.stdout is not None
+        partner.port = int(echo.stdout.readline())
+        partner.r_id = 0x01020304
+        partner.start_to("0.0.0.0", "127.0.0.1", 0x0100, 0x0102)
+        expect(partner.pdu_length == 480, f"negotiated PDU length {partner.pdu_length}")
+        cases: list[tuple[str, list[bytes], bytes]] = [
+            ("bsend", [b"hello"], b"hello"),
+            (
+                "fragmented bsend",
+                [bytes(i * 7 % 256 for i in range(2000))],
+                bytes(i * 7 % 256 for i in range(2000)),
+            ),
+            ("usend", [b"abc", b"de", b"f"], b"abcdef"),
+        ]
+        for label, blocks, want in cases:
+            if label == "usend":
+                partner.set_u_send_data(*blocks)
+                partner.u_send(len(blocks))
+            else:
+                partner.set_send_data(blocks[0])
+                partner.b_send()
+            expect(partner.b_recv() == 0, f"{label}: python-snap7 received nothing")
+            expect(partner.get_recv_data() == want, f"{label}: the echo differs")
+            expect(
+                partner.get_recv_r_id() == 0x01020304,
+                f"{label}: R-ID {partner.get_recv_r_id():#x}",
+            )
+    finally:
+        partner.stop()
+        echo.wait(timeout=30)
+    print("partner: python-snap7's Partner and the Rust partner agree")
+
+
 def main() -> int:
-    for binary in (CLI, CHECK, EMULATOR):
+    for binary in (CLI, CHECK, EMULATOR, PARTNER):
         if not binary.exists():
             print(
                 f"missing {binary}; run `cargo build --release --bins --examples` first",
@@ -491,6 +532,7 @@ def main() -> int:
     cli_contract()
     library_against_python()
     rust_server_against_python()
+    partner_against_python()
     return 0
 
 
