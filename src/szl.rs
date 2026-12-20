@@ -243,7 +243,9 @@ pub fn parse_diagnostic_buffer(szl: &Szl) -> Result<Vec<DiagnosticEntry>, Decode
     }
     Ok(szl
         .data
-        .chunks_exact(20)
+        .as_chunks::<20>()
+        .0
+        .iter()
         .map(|r| DiagnosticEntry {
             event_id: u16::from_be_bytes([r[0], r[1]]),
             info: r[2..12].try_into().unwrap_or_default(),
@@ -266,7 +268,9 @@ pub struct ForceEntry {
 pub fn parse_force_table(d: &[u8]) -> Vec<ForceEntry> {
     d.get(4..)
         .unwrap_or_default()
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .map(|e| ForceEntry {
             area: u16::from_be_bytes([e[0], e[1]]),
             byte_offset: u16::from_be_bytes([e[2], e[3]]),

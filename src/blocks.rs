@@ -228,7 +228,9 @@ pub fn decode_block_entries(payload: &[u8]) -> Result<Vec<BlockEntry>, DecodeErr
         ));
     }
     Ok(payload
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|e| BlockEntry {
             number: u16::from_be_bytes([e[0], e[1]]),
             flags: e[2],

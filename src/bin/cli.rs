@@ -200,7 +200,7 @@ fn read_counter_timer(client: &mut Client, area: Area, start: &str, count: &str)
     let data = client
         .read_area(area, 0, start, count)
         .map_err(|e| e.to_string())?;
-    for (i, w) in data.chunks_exact(2).enumerate() {
+    for (i, w) in data.as_chunks::<2>().0.iter().enumerate() {
         let word = u16::from_be_bytes([w[0], w[1]]);
         let decoded = if area == Area::Counters {
             bcd3(word).map_or("not BCD".to_string(), |v| v.to_string())
