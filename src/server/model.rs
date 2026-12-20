@@ -194,7 +194,13 @@ fn byte_count(word_len: u8, count: usize) -> usize {
 }
 
 fn spec_chunks(n: usize, bytes: &[u8]) -> Vec<&[u8]> {
-    bytes.chunks_exact(12).take(n).collect()
+    bytes
+        .as_chunks::<12>()
+        .0
+        .iter()
+        .take(n)
+        .map(|c| c.as_slice())
+        .collect()
 }
 
 struct Request<'a> {
