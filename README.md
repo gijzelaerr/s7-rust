@@ -12,6 +12,10 @@ dependencies:
   the diagnostic buffer and the force table
 - sets and reads the clock, starts and stops the CPU, sets the session password, and connects through
   S7 routing
+- reads and writes typed tags in PLC4X (`DB1.DBX0.0:BOOL`, `DB1:10:REAL[5]`) and nodeS7 (`DB1,I4`) syntax,
+  and batches several tags with python-snap7's read optimizer
+- talks to LOGO! 0BA7/0BA8 VM addresses (`VW20`, `V10.3`), to S7-200 controllers over PPI on any serial
+  port, and encodes and reads Partner (BSEND/USEND) and PROFINET DCP discovery frames
 
 Every codec is checked against the [s7-lean](https://github.com/gijzelaerr/s7-lean) conformance corpus, and
 the client against python-snap7's server emulator.
@@ -40,6 +44,9 @@ fn main() -> Result<(), s7::Error> {
     let data = client.db_read(1, 0, 4)?;
     client.db_write(1, 0, &[1, 2, 3, 4])?;
     println!("{data:02x?} {:?}", client.get_cpu_state()?);
+    let speed = client.read_tag("DB1:2:INT")?; // [Value::Int(..)]
+    client.write_tag("DB1.DBX0.0:BOOL", &[s7::Value::Bool(true)])?;
+    println!("{speed:?}");
     Ok(())
 }
 ```

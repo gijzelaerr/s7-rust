@@ -1,5 +1,8 @@
 //! The verdict for one oracle request line.
 
+mod devices;
+mod tags;
+
 use s7::blocks::{self, BlockType};
 use s7::{datetime, hex, routing, szl};
 use s7::{s7 as pdu, userdata};
@@ -390,5 +393,8 @@ fn run_core(parts: &[&str]) -> Option<String> {
 
 pub fn run(line: &str) -> String {
     let parts: Vec<&str> = line.split(' ').filter(|p| !p.is_empty()).collect();
-    run_core(&parts).unwrap_or_else(|| REJECT.into())
+    run_core(&parts)
+        .or_else(|| tags::run(&parts))
+        .or_else(|| devices::run(&parts))
+        .unwrap_or_else(|| REJECT.into())
 }

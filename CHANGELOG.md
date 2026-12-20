@@ -5,3 +5,7 @@
 - Codecs for S7 jobs, acknowledgements, USER_DATA, SZL, clock, block, upload and download services,
   routing TSAPs and date/time values, with a decoder oracle for the s7-lean conformance corpus.
 - Blocking `Client` with python-snap7's operations, and the `s7-cli` command-line tool.
+- Tag addresses in PLC4X and nodeS7 syntax, tag values (`decode_tag`/`encode_tag`), DB specification text,
+  python-snap7's read optimizer, and `Client::read_tag`, `write_tag` and `read_tags`.
+- LOGO! VM addresses and the `Logo` client; Partner BSEND/USEND frames and the BRCV receive loop; PPI frames,
+  the PPI exchange and `PpiClient` for S7-200; PROFINET DCP Identify requests and responses.
