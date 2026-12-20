@@ -2,8 +2,9 @@
 //! `name value` line per result. `integration/run.py` runs the same operations with
 //! python-snap7's client against python-snap7's emulator and compares the lines.
 
+use s7::logo::Logo;
 use s7::userdata::{CpuState, PlcDateTime};
-use s7::{Area, BlockType, Client, ConnectOptions, ReadItem, WriteItem, hex};
+use s7::{Area, BlockType, Client, ConnectOptions, ReadItem, Value, WriteItem, hex};
 
 fn line(name: &str, value: impl std::fmt::Display) {
     println!("{name} {value}");
@@ -18,7 +19,7 @@ fn main() -> Result<(), s7::Error> {
         port,
         ..ConnectOptions::default()
     };
-    let mut c = Client::connect_with("127.0.0.1", 0, 1, options)?;
+    let mut c = Client::connect_with("127.0.0.1", 0, 1, options.clone())?;
     line("pdu", c.pdu_length());
     line("db_read", hex::encode(&c.db_read(1, 0, 16)?));
     line("big_read", hex::encode(&c.db_read(2, 0, 2000)?));
@@ -75,6 +76,36 @@ fn main() -> Result<(), s7::Error> {
     line("multi_write_mk", hex::encode(&c.mb_read(4, 2)?));
     c.mb_write(0, &[0xaa])?;
     line("mb", hex::encode(&c.mb_read(0, 1)?));
+    c.write_tag("DB1:30:INT", &[Value::Int(-1234)])?;
+    c.write_tag("DB1.DBX32.3:BOOL", &[Value::Bool(true)])?;
+    c.write_tag("DB1:34:REAL", &[Value::real(1.5)])?;
+    c.write_tag(
+        "DB1:40:STRING[10]",
+        &[Value::latin1("hello").unwrap_or(Value::Chars(Vec::new()))],
+    )?;
+    line("tag_int", show(&c.read_tag("DB1:30:INT")?));
+    line("tag_bool", show(&c.read_tag("DB1.DBX32.3:BOOL")?));
+    line("tag_real", hex::encode(&c.db_read(1, 34, 4)?));
+    line("tag_string", show(&c.read_tag("DB1:40:STRING[10]")?));
+    line("tag_bytes", hex::encode(&c.db_read(1, 30, 22)?));
+    let values = c.read_tags(&[
+        "DB1:30:INT",
+        "DB1.DBX32.3:BOOL",
+        "MW4:WORD",
+        "DB2:5:BYTE",
+        "DB1:40:STRING[10]",
+    ])?;
+    line(
+        "read_tags",
+        format!(
+            "[{}]",
+            values
+                .iter()
+                .map(|v| show_item(v))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    );
     let order = c.get_order_code()?;
     line(
         "order_code",
@@ -172,5 +203,41 @@ fn main() -> Result<(), s7::Error> {
     c.force_bit(Area::Outputs, 0, 3, true)?;
     line("force_bit", hex::encode(&c.ab_read(0, 1)?));
     c.disconnect();
+    let mut logo = Logo::connect("127.0.0.1", 0x1000, 0x2000, options.clone())?;
+    logo.write("VW50", -300)?;
+    logo.write("V52", 200)?;
+    logo.write("VD54", 70000)?;
+    logo.write("V58.5", 1)?;
+    line(
+        "logo",
+        format!(
+            "{} {} {} {} {}",
+            logo.read("VW50")?,
+            logo.read("V52")?,
+            logo.read("VD54")?,
+            logo.read("V58.5")?,
+            logo.read("V58.4")?
+        ),
+    );
+    logo.disconnect();
     Ok(())
+}
+
+/// A value as python-snap7's `read_tag` result prints.
+fn show(values: &[Value]) -> String {
+    match values {
+        [Value::Bool(b)] => b.to_string(),
+        [Value::Int(i)] => i.to_string(),
+        [Value::Nat(n)] => n.to_string(),
+        [Value::Chars(c)] => c.iter().map(|&b| char::from(b)).collect(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// A value as it prints inside a Python list.
+fn show_item(values: &[Value]) -> String {
+    match values {
+        [Value::Chars(_)] => format!("'{}'", show(values)),
+        _ => show(values),
+    }
 }
