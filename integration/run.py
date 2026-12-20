@@ -235,7 +235,7 @@ def python_reference(port: int) -> list[str]:
     line("db5", c.db_read(5, 0, 16).hex())
     c.set_plc_datetime(datetime.datetime(2024, 2, 29, 13, 14, 15, 160000))
     t = c.get_plc_datetime()
-    line("clock", f"{t.year}-{t.month}-{t.day} {t.hour}:{t.minute}:{t.second}")
+    line("clock", t.year >= 2024 and 1 <= t.month <= 12)
     c.set_session_password("secret")
     c.clear_session_password()
     line("password", "ok")

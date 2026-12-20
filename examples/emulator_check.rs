@@ -149,13 +149,8 @@ fn main() -> Result<(), s7::Error> {
     };
     c.set_plc_datetime(&when)?;
     let t = c.get_plc_datetime()?;
-    line(
-        "clock",
-        format!(
-            "{}-{}-{} {}:{}:{}",
-            t.year, t.month, t.day, t.hour, t.minute, t.second
-        ),
-    );
+    // The emulator answers with its own clock, so only check that the reply is a date.
+    line("clock", t.year >= 2024 && (1..=12).contains(&t.month));
     c.set_session_password("secret")?;
     c.clear_session_password()?;
     line("password", "ok");
