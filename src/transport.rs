@@ -1,0 +1,343 @@
+//! ISO on TCP (RFC 1006): TPKT framing and the COTP (ISO 8073 class 0) connection.
+
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::time::{Duration, Instant};
+
+use crate::error::Error;
+use crate::routing::{self, Target};
+
+pub const COTP_CR: u8 = 0xe0;
+pub const COTP_CC: u8 = 0xd0;
+pub const COTP_DR: u8 = 0x80;
+pub const COTP_DT: u8 = 0xf0;
+const PARAM_TPDU_SIZE: u8 = 0xc0;
+const PARAM_CALLING_TSAP: u8 = 0xc1;
+const PARAM_CALLED_TSAP: u8 = 0xc2;
+
+/// A transport service access point: the usual two bytes, or a longer name such as `SIMATIC-ROOT-HMI`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tsap {
+    Word(u16),
+    Bytes(Vec<u8>),
+}
+
+impl Tsap {
+    fn bytes(&self) -> Vec<u8> {
+        match self {
+            Tsap::Word(w) => w.to_be_bytes().to_vec(),
+            Tsap::Bytes(b) => b.clone(),
+        }
+    }
+}
+
+/// Wrap a payload in a TPKT header (version 3).
+pub fn encode_tpkt(payload: &[u8]) -> Result<Vec<u8>, Error> {
+    let length = payload.len() + 4;
+    if !(7..=65535).contains(&length) {
+        return Err(Error::Connection(
+            "invalid TPKT length: expected 7..65535 bytes".into(),
+        ));
+    }
+    let mut out = vec![3, 0];
+    out.extend_from_slice(&(length as u16).to_be_bytes());
+    out.extend_from_slice(payload);
+    Ok(out)
+}
+
+/// A COTP data TPDU carrying one complete S7 PDU (EOT set, number 0).
+pub fn encode_cotp_data(pdu: &[u8]) -> Vec<u8> {
+    let mut out = vec![2, COTP_DT, 0x80];
+    out.extend_from_slice(pdu);
+    out
+}
+
+/// The connection request as python-snap7 builds it.
+pub fn encode_connection_request(
+    source_reference: u16,
+    local_tsap: u16,
+    remote_tsap: &Tsap,
+    tpdu_size_exponent: u8,
+    route: Option<&Target>,
+) -> Vec<u8> {
+    if let Some(target) = route {
+        return routing::encode_routed_connection_request(
+            source_reference,
+            local_tsap,
+            target,
+            tpdu_size_exponent,
+        );
+    }
+    let remote = remote_tsap.bytes();
+    let mut params = vec![PARAM_CALLING_TSAP, 2];
+    params.extend_from_slice(&local_tsap.to_be_bytes());
+    params.push(PARAM_CALLED_TSAP);
+    params.push(remote.len() as u8);
+    params.extend_from_slice(&remote);
+    params.extend_from_slice(&[PARAM_TPDU_SIZE, 1, tpdu_size_exponent]);
+    let mut out = vec![(6 + params.len()) as u8, COTP_CR, 0, 0];
+    out.extend_from_slice(&source_reference.to_be_bytes());
+    out.push(0);
+    out.extend(params);
+    out
+}
+
+/// What a connection confirm says: the peer's reference and the TPDU size, if it names one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectionConfirm {
+    pub peer_reference: u16,
+    pub tpdu_size: Option<usize>,
+}
+
+/// Decode a connection confirm (the COTP bytes after TPKT).
+pub fn decode_connection_confirm(data: &[u8]) -> Result<ConnectionConfirm, Error> {
+    if data.len() < 7 {
+        return Err(Error::Connection("invalid COTP CC: too short".into()));
+    }
+    if data[1] != COTP_CC {
+        return Err(Error::Connection(format!(
+            "expected COTP CC, got {:#04x}",
+            data[1]
+        )));
+    }
+    let peer_reference = u16::from_be_bytes([data[4], data[5]]);
+    let mut tpdu_size = None;
+    let params = &data[7..];
+    let mut offset = 0;
+    while offset + 2 <= params.len() {
+        let (code, len) = (params[offset], params[offset + 1] as usize);
+        if offset + 2 + len > params.len() {
+            break;
+        }
+        let value = &params[offset + 2..offset + 2 + len];
+        if code == PARAM_TPDU_SIZE {
+            if len == 1 && (7..=13).contains(&value[0]) {
+                tpdu_size = Some(1usize << value[0]);
+            } else if len == 2 {
+                let raw = u16::from_be_bytes([value[0], value[1]]) as usize;
+                if (128..=8192).contains(&raw) {
+                    tpdu_size = Some(raw);
+                }
+            }
+        }
+        offset += 2 + len;
+    }
+    Ok(ConnectionConfirm {
+        peer_reference,
+        tpdu_size,
+    })
+}
+
+/// Decode a COTP data TPDU and return its user data (class 0: TPDU number 0).
+pub fn decode_cotp_data(data: &[u8]) -> Result<&[u8], Error> {
+    if data.len() < 3 {
+        return Err(Error::Connection("invalid COTP DT: too short".into()));
+    }
+    if data[0] != 2 {
+        return Err(Error::Connection("invalid COTP DT header length".into()));
+    }
+    if data[2] & 0x7f != 0 {
+        return Err(Error::Connection("invalid class 0 COTP TPDU number".into()));
+    }
+    if data[1] != COTP_DT {
+        return Err(Error::Connection(format!(
+            "expected COTP DT, got {:#04x}",
+            data[1]
+        )));
+    }
+    Ok(&data[3..])
+}
+
+/// Settings of an ISO-on-TCP connection.
+#[derive(Debug, Clone)]
+pub struct IsoSettings {
+    pub local_tsap: u16,
+    pub remote_tsap: Tsap,
+    /// TPDU size exponent proposed in the CR (10 = 1024 bytes).
+    pub tpdu_size_exponent: u8,
+    pub connect_timeout: Duration,
+    pub receive_timeout: Duration,
+    pub route: Option<Target>,
+}
+
+impl Default for IsoSettings {
+    fn default() -> Self {
+        IsoSettings {
+            local_tsap: 0x0100,
+            remote_tsap: Tsap::Word(0x0102),
+            tpdu_size_exponent: 0x0a,
+            connect_timeout: Duration::from_secs(5),
+            receive_timeout: Duration::from_secs(5),
+            route: None,
+        }
+    }
+}
+
+/// An open ISO-on-TCP connection.
+#[derive(Debug)]
+pub struct IsoConnection {
+    stream: TcpStream,
+    pub peer_reference: u16,
+    pub tpdu_size: usize,
+}
+
+fn io_error(e: io::Error) -> Error {
+    match e.kind() {
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => Error::Timeout,
+        io::ErrorKind::UnexpectedEof => Error::Connection("connection closed by peer".into()),
+        _ => Error::Io(e),
+    }
+}
+
+impl IsoConnection {
+    /// Open TCP to `address` and run the COTP connection handshake.
+    pub fn connect<A: ToSocketAddrs>(
+        address: A,
+        settings: &IsoSettings,
+    ) -> Result<IsoConnection, Error> {
+        let mut last = None;
+        let mut stream = None;
+        for addr in address.to_socket_addrs().map_err(Error::Io)? {
+            match TcpStream::connect_timeout(&addr, settings.connect_timeout) {
+                Ok(s) => {
+                    stream = Some(s);
+                    break;
+                }
+                Err(e) => last = Some(e),
+            }
+        }
+        let stream = match (stream, last) {
+            (Some(s), _) => s,
+            (None, Some(e)) => {
+                return Err(Error::Connection(format!("TCP connection failed: {e}")));
+            }
+            (None, None) => return Err(Error::Connection("address resolved to nothing".into())),
+        };
+        stream.set_nodelay(true).map_err(Error::Io)?;
+        stream
+            .set_read_timeout(Some(settings.connect_timeout))
+            .map_err(Error::Io)?;
+        stream
+            .set_write_timeout(Some(settings.connect_timeout))
+            .map_err(Error::Io)?;
+        let mut conn = IsoConnection {
+            stream,
+            peer_reference: 0,
+            tpdu_size: 1 << settings.tpdu_size_exponent,
+        };
+        let cr = encode_connection_request(
+            1,
+            settings.local_tsap,
+            &settings.remote_tsap,
+            settings.tpdu_size_exponent,
+            settings.route.as_ref(),
+        );
+        conn.write_all(&encode_tpkt(&cr)?)?;
+        let cc = conn.read_tpkt()?;
+        let confirm = decode_connection_confirm(&cc)?;
+        conn.peer_reference = confirm.peer_reference;
+        if let Some(size) = confirm.tpdu_size {
+            conn.tpdu_size = size;
+        }
+        conn.stream
+            .set_read_timeout(Some(settings.receive_timeout))
+            .map_err(Error::Io)?;
+        Ok(conn)
+    }
+
+    pub fn set_receive_timeout(&self, timeout: Duration) -> Result<(), Error> {
+        self.stream
+            .set_read_timeout(Some(timeout))
+            .map_err(Error::Io)
+    }
+
+    fn write_all(&mut self, data: &[u8]) -> Result<(), Error> {
+        self.stream.write_all(data).map_err(io_error)
+    }
+
+    fn read_exact(&mut self, buf: &mut [u8], started: bool) -> Result<(), Error> {
+        let mut filled = 0;
+        while filled < buf.len() {
+            match self.stream.read(&mut buf[filled..]) {
+                Ok(0) => return Err(Error::Connection("connection closed by peer".into())),
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => {
+                    let e = io_error(e);
+                    if matches!(e, Error::Timeout) && (started || filled > 0) {
+                        return Err(Error::Connection("timeout in the middle of a frame".into()));
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Read one TPKT frame and return its payload (the COTP TPDU).
+    pub fn read_tpkt(&mut self) -> Result<Vec<u8>, Error> {
+        let mut header = [0u8; 4];
+        self.read_exact(&mut header, false)?;
+        if header[0] != 3 {
+            return Err(Error::Connection(format!(
+                "invalid TPKT version: {}",
+                header[0]
+            )));
+        }
+        let length = u16::from_be_bytes([header[2], header[3]]) as usize;
+        if length < 7 {
+            return Err(Error::Connection("invalid TPKT length".into()));
+        }
+        let mut payload = vec![0u8; length - 4];
+        self.read_exact(&mut payload, true)?;
+        Ok(payload)
+    }
+
+    /// Send one S7 PDU in a COTP data TPDU.
+    pub fn send(&mut self, pdu: &[u8]) -> Result<(), Error> {
+        let frame = encode_tpkt(&encode_cotp_data(pdu))?;
+        self.write_all(&frame)
+    }
+
+    /// Receive one S7 PDU.
+    pub fn receive(&mut self) -> Result<Vec<u8>, Error> {
+        let tpdu = self.read_tpkt()?;
+        Ok(decode_cotp_data(&tpdu)?.to_vec())
+    }
+
+    /// Receive one S7 PDU, waiting at most `timeout`; `Ok(None)` when nothing arrived.
+    pub fn receive_within(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, Error> {
+        let previous = self.stream.read_timeout().map_err(Error::Io)?;
+        self.stream
+            .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
+            .map_err(Error::Io)?;
+        let result = self.receive();
+        self.stream.set_read_timeout(previous).map_err(Error::Io)?;
+        match result {
+            Ok(pdu) => Ok(Some(pdu)),
+            Err(Error::Timeout) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Close the sending side, wait briefly for the peer to close, then drop the socket.
+    /// RFC 1006 releases a connection by closing TCP; no disconnect request is sent.
+    pub fn close(self) {
+        let _ = self.stream.shutdown(Shutdown::Write);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut stream = self.stream;
+        let mut buf = [0u8; 1024];
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            if stream
+                .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+                .is_err()
+            {
+                break;
+            }
+            match stream.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    }
+}

@@ -20,3 +20,7 @@ name = "s7-decode-oracle"
 path = "src/bin/decode_oracle.rs"
 
 [dependencies]
+
+[[bin]]
+name = "s7-cli"
+path = "src/bin/cli.rs"

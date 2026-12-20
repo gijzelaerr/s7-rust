@@ -251,3 +251,27 @@ pub fn parse_diagnostic_buffer(szl: &Szl) -> Result<Vec<DiagnosticEntry>, Decode
         })
         .collect())
 }
+
+/// One forced bit of the force table (SZL 0x0025).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForceEntry {
+    /// 0x0081 inputs, 0x0082 outputs.
+    pub area: u16,
+    pub byte_offset: u16,
+    pub bit: u8,
+    pub value: bool,
+}
+
+/// The 8-byte entries of an SZL 0x0025 reply (`d` with its LENTHDR/N_DR header); a short tail is ignored.
+pub fn parse_force_table(d: &[u8]) -> Vec<ForceEntry> {
+    d.get(4..)
+        .unwrap_or_default()
+        .chunks_exact(8)
+        .map(|e| ForceEntry {
+            area: u16::from_be_bytes([e[0], e[1]]),
+            byte_offset: u16::from_be_bytes([e[2], e[3]]),
+            bit: e[4],
+            value: e[5] != 0,
+        })
+        .collect()
+}
