@@ -1,7 +1,91 @@
 # s7-rust
 
-Unofficial Rust implementation of the classic Siemens S7 protocol (S7-300/400, and PUT/GET access on
-S7-1200/1500), ported from [python-snap7](https://github.com/gijzelaerr/python-snap7) and checked against the
-[s7-lean](https://github.com/gijzelaerr/s7-lean) conformance corpus.
+[![CI](https://github.com/gijzelaerr/s7-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/gijzelaerr/s7-rust/actions/workflows/ci.yml)
 
-Work in progress.
+An unofficial Rust implementation of the classic Siemens S7 protocol (S7-300/400, and PUT/GET access on
+S7-1200/1500), ported from [python-snap7](https://github.com/gijzelaerr/python-snap7). It is pure Rust with no
+dependencies:
+
+- reads and writes data blocks, inputs, outputs, markers, counters and timers, split over as many requests as
+  the negotiated PDU needs, and several items per request
+- lists, uploads, downloads and deletes blocks, reads SZLs, CPU, CP, order code and protection information,
+  the diagnostic buffer and the force table
+- sets and reads the clock, starts and stops the CPU, sets the session password, and connects through
+  S7 routing
+
+Every codec is checked against the [s7-lean](https://github.com/gijzelaerr/s7-lean) conformance corpus, and
+the client against python-snap7's server emulator.
+
+> [!WARNING]
+> This is an unofficial implementation, not a Siemens product, and it has been tested against the
+> python-snap7 emulator only. Use it only with an isolated, non-safety-critical controller.
+
+## Install
+
+```toml
+[dependencies]
+s7-rust = "0.1"
+```
+
+The crate is imported as `s7`.
+
+## Quick start
+
+```rust
+use s7::Client;
+
+fn main() -> Result<(), s7::Error> {
+    // rack 0, slot 1 for an S7-1200/1500; slot 2 for an S7-300/400
+    let mut client = Client::connect("192.168.0.10", 0, 1)?;
+    let data = client.db_read(1, 0, 4)?;
+    client.db_write(1, 0, &[1, 2, 3, 4])?;
+    println!("{data:02x?} {:?}", client.get_cpu_state()?);
+    Ok(())
+}
+```
+
+## Documentation
+
+- [API documentation](https://docs.rs/s7-rust) (docs.rs)
+- [Examples](examples)
+- `cargo install s7-rust` installs `s7-cli`, the command-line tool of s7-lean's
+  [command-line contract](https://github.com/gijzelaerr/s7-lean/blob/main/docs/CLI.md)
+
+## Testing
+
+```console
+cargo test
+cargo build --release --bins --examples
+git clone https://github.com/gijzelaerr/s7-lean .corpus && git -C .corpus checkout "$(cat CORPUS_PIN)"
+python .corpus/integration/conformance.py check-oracle --kinds "$(cat CORPUS_KINDS)" target/release/s7-decode-oracle
+python -m pip install "python-snap7 @ git+https://github.com/gijzelaerr/python-snap7@$(cat PYTHON_SNAP7_PIN)"
+python integration/run.py
+```
+
+## Related projects
+
+This project is one of a family of open-source Siemens S7 libraries and tools:
+
+**Classic S7 (S7-300/400, and PUT/GET on S7-1200/1500)**
+
+- [python-snap7](https://github.com/gijzelaerr/python-snap7): Python client, server emulator and tools (`pip install python-snap7`).
+- [s7-lean](https://github.com/gijzelaerr/s7-lean): Lean 4 implementation with machine-checked codec properties; its conformance corpus checks python-snap7.
+
+**S7CommPlus (S7-1200/1500)**
+
+- [s7commplus-python](https://github.com/gijzelaerr/s7commplus-python): Python client and server emulator (`pip install s7commplus`); the behavioural reference for the other implementations.
+- [s7commplus-lean](https://github.com/gijzelaerr/s7commplus-lean): Lean 4 implementation with machine-checked codec properties; its conformance corpus checks the other implementations.
+- [s7commplus-c](https://github.com/gijzelaerr/s7commplus-c): C11 client with a header-only C++17 wrapper.
+- [s7commplus-go](https://github.com/gijzelaerr/s7commplus-go): Go client.
+- [s7commplus-rust](https://github.com/gijzelaerr/s7commplus-rust): Rust client.
+- [s7commplus-java](https://github.com/gijzelaerr/s7commplus-java): Java client.
+
+**Applications, research and test material**
+
+- [ha-s7](https://github.com/gijzelaerr/ha-s7): Home Assistant integration built on python-snap7 and s7commplus-python.
+- [s7-ground-truth](https://github.com/gijzelaerr/s7-ground-truth): TIA Portal test project with expected values, for checking S7 client libraries against real PLCs.
+- [s7commplus-research](https://github.com/gijzelaerr/s7commplus-research): Research behind the V1 SessionKey implementation of s7commplus-python.
+
+## License
+
+MIT; see [LICENSE](LICENSE).

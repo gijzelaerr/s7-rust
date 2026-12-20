@@ -1,0 +1,26 @@
+[package]
+name = "s7-rust"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+description = "Unofficial client, server emulator and tools for the classic Siemens S7 protocol (S7-300/400, PUT/GET on S7-1200/1500)"
+repository = "https://github.com/gijzelaerr/s7-rust"
+documentation = "https://docs.rs/s7-rust"
+readme = "README.md"
+keywords = ["siemens", "s7", "plc", "snap7", "industrial"]
+categories = ["network-programming", "embedded"]
+include = ["/src", "/examples", "/README.md", "/CHANGELOG.md", "/LICENSE"]
+
+[lib]
+name = "s7"
+
+[[bin]]
+name = "s7-decode-oracle"
+path = "src/bin/decode_oracle.rs"
+
+[dependencies]
+
+[[bin]]
+name = "s7-cli"
+path = "src/bin/cli.rs"
