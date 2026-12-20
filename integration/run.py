@@ -15,16 +15,21 @@ import datetime
 import socket
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
 
 import snap7
 from snap7.server import Server
 from snap7.type import Area, Block, SrvArea
 
+T = TypeVar("T")
+
 ROOT = Path(__file__).resolve().parent.parent
 EXE = ".exe" if sys.platform == "win32" else ""
 CLI = ROOT / "target" / "release" / f"s7-cli{EXE}"
 CHECK = ROOT / "target" / "release" / "examples" / f"emulator_check{EXE}"
+EMULATOR = ROOT / "target" / "release" / "examples" / f"emulator{EXE}"
 
 
 def free_port() -> int:
@@ -33,9 +38,13 @@ def free_port() -> int:
         return int(probe.getsockname()[1])
 
 
-def expect(condition: bool, label: str, result: subprocess.CompletedProcess[str] | None = None) -> None:
+def expect(
+    condition: bool, label: str, result: subprocess.CompletedProcess[str] | None = None
+) -> None:
     if not condition:
-        detail = f"\nstdout={result.stdout!r}\nstderr={result.stderr!r}" if result else ""
+        detail = (
+            f"\nstdout={result.stdout!r}\nstderr={result.stderr!r}" if result else ""
+        )
         raise AssertionError(f"{label}{detail}")
 
 
@@ -71,7 +80,16 @@ def make_server() -> tuple[Server, dict[str, bytearray]]:
 
 def cli(port: int, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [str(CLI), "--host", "127.0.0.1", "--port", str(port), "--timeout-ms", "3000", *args],
+        [
+            str(CLI),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--timeout-ms",
+            "3000",
+            *args,
+        ],
         capture_output=True,
         text=True,
         timeout=60,
@@ -85,14 +103,26 @@ def cli_contract() -> None:
     server.start(tcp_port=port)
     try:
         result = cli(port, "read", "db", "1", "0", "8")
-        expect(result.returncode == 0 and result.stdout.strip() == "1234fffe40490fdb", "raw read", result)
+        expect(
+            result.returncode == 0 and result.stdout.strip() == "1234fffe40490fdb",
+            "raw read",
+            result,
+        )
         for spec, want in (("u16", "4660"), ("bit:4", "true")):
             result = cli(port, "read", "db", "1", "0", "--as", spec)
-            expect(result.returncode == 0 and result.stdout.strip() == want, f"typed read {spec}", result)
+            expect(
+                result.returncode == 0 and result.stdout.strip() == want,
+                f"typed read {spec}",
+                result,
+            )
         result = cli(port, "read", "db", "1", "2", "--as", "i16")
         expect(result.stdout.strip() == "-2", "signed typed read", result)
         result = cli(port, "read", "db", "1", "4", "--as", "real")
-        expect(abs(float(result.stdout.strip()) - 3.14159) < 1e-5, "real typed read", result)
+        expect(
+            abs(float(result.stdout.strip()) - 3.14159) < 1e-5,
+            "real typed read",
+            result,
+        )
         result = cli(port, "read", "c", "1", "240")
         lines = result.stdout.strip().splitlines()
         expect(
@@ -107,11 +137,20 @@ def cli_contract() -> None:
             result,
         )
         result = cli(port, "read", "t", "7", "1")
-        expect(result.returncode == 0 and result.stdout.strip() == "T7 2007 7000 ms (7 x 1000 ms)", "timer read", result)
+        expect(
+            result.returncode == 0
+            and result.stdout.strip() == "T7 2007 7000 ms (7 x 1000 ms)",
+            "timer read",
+            result,
+        )
         result = cli(port, "read", "c", "300", "1")
         expect(result.stdout.strip() == "C300 0a00 not BCD", "non-BCD counter", result)
         result = cli(port, "--allow-write", "write", "c", "1", "0001")
-        expect(result.returncode != 0 and "unknown area" in result.stderr, "counter writes are not offered", result)
+        expect(
+            result.returncode != 0 and "unknown area" in result.stderr,
+            "counter writes are not offered",
+            result,
+        )
         for command in (
             ("write", "db", "1", "10", "deadbeef"),
             ("cpu", "stop"),
@@ -120,27 +159,56 @@ def cli_contract() -> None:
             ("blocks", "delete", "db", "1"),
         ):
             result = cli(0, *command)
-            expect(result.returncode != 0 and "--allow-write" in result.stderr, f"gate {command}", result)
-            expect("connection" not in result.stderr, f"gate before connect {command}", result)
+            expect(
+                result.returncode != 0 and "--allow-write" in result.stderr,
+                f"gate {command}",
+                result,
+            )
+            expect(
+                "connection" not in result.stderr,
+                f"gate before connect {command}",
+                result,
+            )
         expect(areas["db1"][10:14] == bytes(4), "refused write left memory unchanged")
         result = cli(port, "--allow-write", "write", "db", "1", "10", "deadbeef")
-        expect(result.returncode == 0 and bytes(areas["db1"][10:14]) == bytes.fromhex("deadbeef"), "write", result)
+        expect(
+            result.returncode == 0
+            and bytes(areas["db1"][10:14]) == bytes.fromhex("deadbeef"),
+            "write",
+            result,
+        )
         result = cli(port, "read", "db", "1", "10", "4")
         expect(result.stdout.strip() == "deadbeef", "read back", result)
-        result = cli(port, "--allow-write", "write", "db", "1", "20", "--as", "i16", "-2")
+        result = cli(
+            port, "--allow-write", "write", "db", "1", "20", "--as", "i16", "-2"
+        )
         expect(bytes(areas["db1"][20:22]) == b"\xff\xfe", "typed write", result)
-        for command in ("state", "clock", "info", ("blocks", "list"), ("blocks", "info", "db", "1")):
+        for command in (
+            "state",
+            "clock",
+            "info",
+            ("blocks", "list"),
+            ("blocks", "info", "db", "1"),
+        ):
             args = command if isinstance(command, tuple) else (command,)
             result = cli(port, *args)
-            expect(result.returncode == 0 and result.stdout.strip() != "", f"{args}", result)
+            expect(
+                result.returncode == 0 and result.stdout.strip() != "",
+                f"{args}",
+                result,
+            )
         result = cli(port, "--allow-write", "cpu", "stop")
         expect(result.stdout.strip() == "stop acknowledged", "cpu stop", result)
         result = cli(port, "state")
-        expect(result.stdout.strip().split(".")[-1] == "stopped", "stopped state", result)
+        expect(
+            result.stdout.strip().split(".")[-1] == "stopped", "stopped state", result
+        )
         result = cli(port, "--allow-write", "cpu", "hot-start")
         expect(result.stdout.strip() == "hot start acknowledged", "hot start", result)
         result = cli(port, "state")
-        expect(result.stdout.strip().split(".")[-1] == "running", "running state", result)
+        expect(
+            result.stdout.strip().split(".")[-1] == "running", "running state", result
+        )
         for bad in (
             ("--allow-write", "write", "db", "1", "20", "--as", "u8", "300"),
             ("--allow-write", "write", "db", "1", "20", "--as", "real", "1"),
@@ -155,21 +223,46 @@ def cli_contract() -> None:
         ):
             result = cli(port, *bad)
             expect(
-                result.returncode != 0 and result.stderr.strip().splitlines()[-1].startswith("error:"),
+                result.returncode != 0
+                and result.stderr.strip().splitlines()[-1].startswith("error:"),
                 f"bad {bad}",
                 result,
             )
         closed = free_port()
         result = cli(closed, "state")
-        expect(result.returncode != 0 and "try --slot 1" in result.stderr, "connect failure suggests --slot 1", result)
+        expect(
+            result.returncode != 0 and "try --slot 1" in result.stderr,
+            "connect failure suggests --slot 1",
+            result,
+        )
         result = cli(closed, "--slot", "1", "state")
-        expect(result.returncode != 0 and "try --slot 1" not in result.stderr, "no slot hint with --slot 1", result)
+        expect(
+            result.returncode != 0 and "try --slot 1" not in result.stderr,
+            "no slot hint with --slot 1",
+            result,
+        )
         result = cli(port, "--port", "70000", "state")
-        expect(result.returncode != 0 and "error:" in result.stderr, "port above 65535", result)
-        result = subprocess.run([str(CLI), "state"], capture_output=True, text=True, check=False)
-        expect(result.returncode != 0 and "--host is required" in result.stderr, "host required", result)
-        result = subprocess.run([str(CLI), "--help"], capture_output=True, text=True, check=False)
-        expect(result.returncode == 0 and "not been validated" in result.stdout, "help warns", result)
+        expect(
+            result.returncode != 0 and "error:" in result.stderr,
+            "port above 65535",
+            result,
+        )
+        result = subprocess.run(
+            [str(CLI), "state"], capture_output=True, text=True, check=False
+        )
+        expect(
+            result.returncode != 0 and "--host is required" in result.stderr,
+            "host required",
+            result,
+        )
+        result = subprocess.run(
+            [str(CLI), "--help"], capture_output=True, text=True, check=False
+        )
+        expect(
+            result.returncode == 0 and "not been validated" in result.stdout,
+            "help warns",
+            result,
+        )
     finally:
         server.stop()
     print("cli contract: ok")
@@ -201,7 +294,12 @@ def python_reference(port: int) -> list[str]:
         line(f"multi_read_{i}", bytes(data).hex())
     c.write_multi_vars(
         [
-            {"area": Area.DB, "db_number": 1, "start": 20, "data": bytearray([1, 2, 3])},
+            {
+                "area": Area.DB,
+                "db_number": 1,
+                "start": 20,
+                "data": bytearray([1, 2, 3]),
+            },
             {"area": Area.MK, "db_number": 0, "start": 4, "data": bytearray([9, 8])},
         ]
     )
@@ -218,9 +316,23 @@ def python_reference(port: int) -> list[str]:
     line("tag_real", c.db_read(1, 34, 4).hex())
     line("tag_string", c.read_tag("DB1:40:STRING[10]"))
     line("tag_bytes", c.db_read(1, 30, 22).hex())
-    line("read_tags", c.read_tags(["DB1:30:INT", "DB1.DBX32.3:BOOL", "MW4:WORD", "DB2:5:BYTE", "DB1:40:STRING[10]"]))
+    line(
+        "read_tags",
+        c.read_tags(
+            [
+                "DB1:30:INT",
+                "DB1.DBX32.3:BOOL",
+                "MW4:WORD",
+                "DB2:5:BYTE",
+                "DB1:40:STRING[10]",
+            ]
+        ),
+    )
     order = c.get_order_code()
-    line("order_code", f"{order.OrderCode.decode('latin-1')} {order.V1}.{order.V2}.{order.V3}")
+    line(
+        "order_code",
+        f"{order.OrderCode.decode('latin-1')} {order.V1}.{order.V2}.{order.V3}",
+    )
     cpu = c.get_cpu_info()
     line("cpu_module_type", cpu.ModuleTypeName.decode("latin-1"))
     line("cpu_serial", cpu.SerialNumber.decode("latin-1"))
@@ -228,12 +340,17 @@ def python_reference(port: int) -> list[str]:
     cp = c.get_cp_info()
     line("cp", f"{cp.MaxPduLength} {cp.MaxConnections} {cp.MaxMpiRate} {cp.MaxBusRate}")
     p = c.get_protection()
-    line("protection", f"{p.sch_schal} {p.sch_par} {p.sch_rel} {p.bart_sch} {p.anl_sch}")
+    line(
+        "protection", f"{p.sch_schal} {p.sch_par} {p.sch_rel} {p.bart_sch} {p.anl_sch}"
+    )
     line("szl_list", c.read_szl_list().hex())
     szl = c.read_szl(0x0011, 0)
     line("szl_0011", bytes(szl.Data[: szl.Header.LengthDR]).hex())
     b = c.list_blocks()
-    line("list_blocks", f"{b.OBCount} {b.FBCount} {b.FCCount} {b.SFBCount} {b.SFCCount} {b.DBCount} {b.SDBCount}")
+    line(
+        "list_blocks",
+        f"{b.OBCount} {b.FBCount} {b.FCCount} {b.SFBCount} {b.SFCCount} {b.DBCount} {b.SDBCount}",
+    )
     line("list_db", list(c.list_blocks_of_type(Block.DB, 100)))
     info = c.get_block_info(Block.DB, 1)
     line("block_info", f"{info.BlkNumber} {info.MC7Size} {info.LoadSize}")
@@ -267,7 +384,10 @@ def python_reference(port: int) -> list[str]:
     logo.write("V52", 200)
     logo.write("VD54", 70000)
     logo.write("V58.5", 1)
-    line("logo", f"{logo.read('VW50')} {logo.read('V52')} {logo.read('VD54')} {logo.read('V58.5')} {logo.read('V58.4')}")
+    line(
+        "logo",
+        f"{logo.read('VW50')} {logo.read('V52')} {logo.read('VD54')} {logo.read('V58.5')} {logo.read('V58.4')}",
+    )
     logo.disconnect()
     return [text.replace("True", "true").replace("False", "false") for text in out]
 
@@ -284,27 +404,93 @@ def library_against_python() -> None:
     port = free_port()
     server.start(tcp_port=port)
     try:
-        result = subprocess.run([str(CHECK), str(port)], capture_output=True, text=True, timeout=120, check=False)
+        result = subprocess.run(
+            [str(CHECK), str(port)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
     finally:
         server.stop()
     expect(result.returncode == 0, "emulator_check failed", result)
     got = result.stdout.strip().splitlines()
     names = [w.split(" ", 1)[0] for w in want]
-    expect(names == [g.split(" ", 1)[0] for g in got], f"operations differ:\n{names}\n{got}")
+    expect(
+        names == [g.split(" ", 1)[0] for g in got],
+        f"operations differ:\n{names}\n{got}",
+    )
     failures = [(w, g) for w, g in zip(want, got) if w != g]
     for w, g in failures:
         print(f"  python: {w[:200]}\n  rust:   {g[:200]}")
-    expect(not failures, f"{len(failures)} of {len(want)} results differ from python-snap7")
+    expect(
+        not failures, f"{len(failures)} of {len(want)} results differ from python-snap7"
+    )
     print(f"library: all {len(want)} results agree with python-snap7")
 
 
+def with_rust_emulator(run: Callable[[int], T]) -> T:
+    """Run ``run`` against a fresh Rust emulator, so that no state carries over from an earlier client."""
+    emulator = subprocess.Popen(
+        [str(EMULATOR)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+    try:
+        assert emulator.stdout is not None
+        return run(int(emulator.stdout.readline()))
+    finally:
+        assert emulator.stdin is not None
+        emulator.stdin.close()
+        emulator.wait(timeout=30)
+
+
+def rust_server_against_python() -> None:
+    """python-snap7's client gets the same answers from the Rust emulator as from its own."""
+    reference_server, _ = make_server()
+    port = free_port()
+    reference_server.start(tcp_port=port)
+    try:
+        want = python_reference(port)
+    finally:
+        reference_server.stop()
+    got = with_rust_emulator(python_reference)
+    result = with_rust_emulator(
+        lambda port: subprocess.run(
+            [str(CHECK), str(port)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    )
+    failures = [(w, g) for w, g in zip(want, got) if w != g]
+    for w, g in failures:
+        print(f"  python server: {w[:200]}\n  rust server:   {g[:200]}")
+    expect(
+        len(want) == len(got) and not failures,
+        f"{len(failures)} of {len(want)} answers differ from python-snap7's server",
+    )
+    expect(
+        result.returncode == 0, "emulator_check against the Rust server failed", result
+    )
+    expect(
+        result.stdout.strip().splitlines() == want,
+        "the Rust client and server disagree with python-snap7",
+        result,
+    )
+    print(f"server: all {len(want)} answers agree with python-snap7's server")
+
+
 def main() -> int:
-    for binary in (CLI, CHECK):
+    for binary in (CLI, CHECK, EMULATOR):
         if not binary.exists():
-            print(f"missing {binary}; run `cargo build --release --bins --examples` first", file=sys.stderr)
+            print(
+                f"missing {binary}; run `cargo build --release --bins --examples` first",
+                file=sys.stderr,
+            )
             return 1
     cli_contract()
     library_against_python()
+    rust_server_against_python()
     return 0
 
 

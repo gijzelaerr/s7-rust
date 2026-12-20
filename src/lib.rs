@@ -16,6 +16,7 @@ pub mod partner;
 pub mod ppi;
 pub mod routing;
 pub mod s7;
+pub mod server;
 pub mod szl;
 pub mod tags;
 pub mod tagvalue;

@@ -9,3 +9,5 @@
   python-snap7's read optimizer, and `Client::read_tag`, `write_tag` and `read_tags`.
 - LOGO! VM addresses and the `Logo` client; Partner BSEND/USEND frames and the BRCV receive loop; PPI frames,
   the PPI exchange and `PpiClient` for S7-200; PROFINET DCP Identify requests and responses.
+- `server::Server`, a TCP server emulator ported from python-snap7's (read/write, setup, USER_DATA, CPU
+  control, upload and download), and the `emulator` example.
