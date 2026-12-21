@@ -12,6 +12,8 @@ dependencies:
   the diagnostic buffer and the force table
 - sets and reads the clock, starts and stops the CPU, sets the session password, and connects through
   S7 routing
+- reads and writes typed DB values (`db_read_int`, `db_write_real`, `db_read_string` and the rest of
+  python-snap7's `db_read_*`/`db_write_*`)
 - reads and writes typed tags in PLC4X (`DB1.DBX0.0:BOOL`, `DB1:10:REAL[5]`) and nodeS7 (`DB1,I4`) syntax,
   and batches several tags with python-snap7's read optimizer
 - talks to LOGO! 0BA7/0BA8 VM addresses (`VW20`, `V10.3`), to S7-200 controllers over PPI on any serial
