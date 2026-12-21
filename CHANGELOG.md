@@ -7,6 +7,13 @@
   S7 CPU reports forced bits through an SZL. `Client::read_process_image_partitions(ob)` (SZL 0x0025, or 0x0225 for
   one OB) and `szl::parse_process_image_partitions` read it as python-snap7's `read_process_image_partitions` does,
   and return the CPU's refusal as an error (S7-1200 and S7-1500 CPUs refuse it).
+- Native Snap7 features: asynchronous calls (`Client::as_db_read` and the other `as_*` methods move the client
+  onto a thread and return an `AsyncJob` with `is_done`, `wait_timeout` and `wait`; `Client::spawn_job` for any
+  other operation; `set_as_callback`), `Client::exec_time`, and `blocks::decode_pg_block_info` (Snap7's
+  `Cli_GetPgBlockInfo` layout).
+- Server: Snap7's event set and queue (`set_events_callback`, `set_read_events_callback`, `pick_event`,
+  `clear_events`, `Event::text`), event and log masks (`mask`, `set_mask`), `lock_area`/`unlock_area`,
+  `set_rw_area_callback` and `set_max_clients`. `server::model::serve_with` takes item hooks.
 - Server: SZL 0x0000 lists its IDs with the SZL header and SZL 0x00A0 returns one diagnostic buffer entry, as
   native Snap7's client expects.
 - Server: an uploaded block ends with Snap7's 56-byte footer, so Snap7's `Cli_GetPgBlockInfo` and `Cli_Download`

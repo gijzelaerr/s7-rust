@@ -145,6 +145,48 @@ impl Shared {
     }
 }
 
+/// One item a client read or wrote, or tried to: the wire area code, the DB number (0 for the
+/// other areas), the first byte, the bit of a BIT item, the size in bytes, the word length and
+/// the item's return code (0xFF: success).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Access {
+    pub write: bool,
+    pub area: u8,
+    pub index: u32,
+    pub start: usize,
+    pub bit: u32,
+    pub size: usize,
+    pub word_length: u8,
+    pub result: u8,
+}
+
+/// The calls the job handling makes for each read or write item.
+pub trait ItemHooks {
+    /// Whether [`ItemHooks::rw`] serves the items instead of the registered areas.
+    fn serves_items(&self) -> bool {
+        false
+    }
+
+    /// Serve an item instead of the areas: a read fills `data` (for a BIT item, the whole byte
+    /// at `start`; the server takes the bit), a write gets the bytes (for a BIT item, one byte
+    /// holding 0 or 1). False answers "object does not exist".
+    fn rw(&mut self, access: &Access, data: &mut [u8]) -> bool {
+        let _ = (access, data);
+        false
+    }
+
+    /// Sees each answered item.
+    fn after(&mut self, access: &Access) {
+        let _ = access;
+    }
+}
+
+/// No hooks: the registered areas serve every item.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoHooks;
+
+impl ItemHooks for NoHooks {}
+
 #[derive(Debug, Clone, Copy)]
 struct Spec {
     word_len: u8,
@@ -184,6 +226,41 @@ fn parse_spec(c: &[u8]) -> Option<Spec> {
         },
         bit: if wl == 0x01 { (address % 8) as u32 } else { 0 },
     })
+}
+
+impl Spec {
+    fn access(&self, write: bool, size: usize, result: u8) -> Access {
+        Access {
+            write,
+            area: self.area,
+            index: self.db,
+            start: self.start,
+            bit: self.bit,
+            size,
+            word_length: self.word_len,
+            result,
+        }
+    }
+}
+
+fn read_item(m: &Shared, h: &mut dyn ItemHooks, spec: &Spec) -> (u8, Vec<u8>) {
+    let count = byte_count(spec.word_len, spec.count);
+    let (rc, data) = if h.serves_items() {
+        if count > 65535 {
+            (0x05, Vec::new())
+        } else {
+            let mut data = vec![0; count];
+            if h.rw(&spec.access(false, count, 0xff), &mut data) {
+                (0xff, data)
+            } else {
+                (0x0a, Vec::new())
+            }
+        }
+    } else {
+        m.read_area(spec.area, spec.db, spec.start, count)
+    };
+    h.after(&spec.access(false, count, rc));
+    (rc, data)
 }
 
 fn byte_count(word_len: u8, count: usize) -> usize {
@@ -266,13 +343,8 @@ fn bit_of(b: u8, bit: u32) -> u8 {
     b >> (bit % 8) & 1
 }
 
-fn read_item_bytes(m: &Shared, spec: &Spec, last: bool) -> Option<Vec<u8>> {
-    let (rc, data) = m.read_area(
-        spec.area,
-        spec.db,
-        spec.start,
-        byte_count(spec.word_len, spec.count),
-    );
+fn read_item_bytes(m: &Shared, h: &mut dyn ItemHooks, spec: &Spec, last: bool) -> Option<Vec<u8>> {
+    let (rc, data) = read_item(m, h, spec);
     if rc != 0xff {
         return Some(vec![rc, 0, 0, 0]);
     }
@@ -296,7 +368,7 @@ fn read_item_bytes(m: &Shared, spec: &Spec, last: bool) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn handle_read(m: &Shared, r: &Request) -> Vec<u8> {
+fn handle_read(m: &Shared, h: &mut dyn ItemHooks, r: &Request) -> Vec<u8> {
     let p = r.parameters;
     if p.len() >= 14 && get(p, 1) > 1 {
         let specs: Vec<Spec> = spec_chunks(usize::from(get(p, 1)), &p[2..])
@@ -305,7 +377,7 @@ fn handle_read(m: &Shared, r: &Request) -> Vec<u8> {
             .collect();
         let mut data = Vec::new();
         for (i, s) in specs.iter().enumerate() {
-            match read_item_bytes(m, s, i + 1 == specs.len()) {
+            match read_item_bytes(m, h, s, i + 1 == specs.len()) {
                 Some(b) => data.extend(b),
                 None => return error_reply(r.sequence, 0x8000),
             }
@@ -318,12 +390,7 @@ fn handle_read(m: &Shared, r: &Request) -> Vec<u8> {
     let Some(spec) = (p.len() >= 14).then(|| parse_spec(&p[2..14])).flatten() else {
         return error_reply(r.sequence, 0x8001);
     };
-    let (rc, data) = m.read_area(
-        spec.area,
-        spec.db,
-        spec.start,
-        byte_count(spec.word_len, spec.count),
-    );
+    let (rc, data) = read_item(m, h, &spec);
     let is_bit = spec.word_len == 0x01;
     let data = if is_bit && rc == 0xff {
         data.first()
@@ -349,15 +416,30 @@ fn handle_read(m: &Shared, r: &Request) -> Vec<u8> {
     ack_data(r.sequence, &[0x04, 0x01], &d)
 }
 
-fn write_one(m: &mut Shared, spec: &Spec, w: &[u8]) -> u8 {
-    if spec.word_len == 0x01 {
+fn write_one(m: &mut Shared, h: &mut dyn ItemHooks, spec: &Spec, w: &[u8]) -> u8 {
+    let is_bit = spec.word_len == 0x01;
+    let rc = if h.serves_items() {
+        match (is_bit, w.first()) {
+            (true, None) => 0x07,
+            _ => {
+                let mut data = if is_bit { vec![w[0] & 1] } else { w.to_vec() };
+                if h.rw(&spec.access(true, data.len(), 0xff), &mut data) {
+                    0xff
+                } else {
+                    0x0a
+                }
+            }
+        }
+    } else if is_bit {
         m.write_bit(spec.area, spec.db, spec.start, spec.bit, w)
     } else {
         m.write_item(spec.area, spec.db, spec.start, w)
-    }
+    };
+    h.after(&spec.access(true, if is_bit { 1 } else { w.len() }, rc));
+    rc
 }
 
-fn handle_write(m: &mut Shared, r: &Request) -> Vec<u8> {
+fn handle_write(m: &mut Shared, h: &mut dyn ItemHooks, r: &Request) -> Vec<u8> {
     let p = r.parameters;
     if p.len() >= 14 && get(p, 1) > 1 {
         let specs: Vec<Spec> = spec_chunks(usize::from(get(p, 1)), &p[2..])
@@ -385,7 +467,7 @@ fn handle_write(m: &mut Shared, r: &Request) -> Vec<u8> {
             rcs.push(if w.len() != n {
                 0x07
             } else {
-                write_one(m, spec, w)
+                write_one(m, h, spec, w)
             });
             offset = next;
         }
@@ -398,7 +480,7 @@ fn handle_write(m: &mut Shared, r: &Request) -> Vec<u8> {
     if w.is_empty() {
         return error_reply(r.sequence, 0x8001);
     }
-    let rc = write_one(m, &spec, &w);
+    let rc = write_one(m, h, &spec, &w);
     ack_data(r.sequence, &[0x05, 0x01], &[rc])
 }
 
@@ -1011,6 +1093,17 @@ fn download_response(m: &mut Shared, c: &mut ClientState, pdu: &[u8]) -> Option<
 
 /// `Server._process_request` for one PDU: the reply, or `None` for no reply.
 pub fn handle(now: &Clock, m: &mut Shared, c: &mut ClientState, pdu: &[u8]) -> Option<Vec<u8>> {
+    handle_with(now, m, c, pdu, &mut NoHooks)
+}
+
+/// [`handle`], with `hooks` called for each read or write item.
+pub fn handle_with(
+    now: &Clock,
+    m: &mut Shared,
+    c: &mut ClientState,
+    pdu: &[u8],
+    h: &mut dyn ItemHooks,
+) -> Option<Vec<u8>> {
     if pdu.len() >= 2 && pdu[1] == 0x03 {
         return download_response(m, c, pdu);
     }
@@ -1025,8 +1118,8 @@ pub fn handle(now: &Clock, m: &mut Shared, c: &mut ClientState, pdu: &[u8]) -> O
     let (s, p) = (r.sequence, r.parameters);
     Some(match f {
         0xf0 => handle_setup(&r),
-        0x04 => handle_read(m, &r),
-        0x05 => handle_write(m, &r),
+        0x04 => handle_read(m, h, &r),
+        0x05 => handle_write(m, h, &r),
         0x28 => {
             if control_starts(p) {
                 m.cpu = 8;
@@ -1049,7 +1142,18 @@ pub fn handle(now: &Clock, m: &mut Shared, c: &mut ClientState, pdu: &[u8]) -> O
 /// One turn of `_handle_client`: the PDUs the server sends for `pdu` (its reply, then the
 /// first fragment request right after it acknowledges a download request).
 pub fn serve(now: &Clock, m: &mut Shared, c: &mut ClientState, pdu: &[u8]) -> Vec<Vec<u8>> {
-    let mut sent: Vec<Vec<u8>> = handle(now, m, c, pdu).into_iter().collect();
+    serve_with(now, m, c, pdu, &mut NoHooks)
+}
+
+/// [`serve`], with `hooks` called for each read or write item.
+pub fn serve_with(
+    now: &Clock,
+    m: &mut Shared,
+    c: &mut ClientState,
+    pdu: &[u8],
+    h: &mut dyn ItemHooks,
+) -> Vec<Vec<u8>> {
+    let mut sent: Vec<Vec<u8>> = handle_with(now, m, c, pdu, h).into_iter().collect();
     if let Some(d) = c.download.as_mut()
         && d.phase == Phase::StartAck
     {
@@ -1057,4 +1161,22 @@ pub fn serve(now: &Clock, m: &mut Shared, c: &mut ClientState, pdu: &[u8]) -> Ve
         sent.push(service_request(d, 0x1b));
     }
     sent
+}
+
+/// The areas (wire code, DB number or 0) a read or write job's items address, for the area
+/// locks; empty for any other PDU.
+pub fn item_areas(pdu: &[u8]) -> Vec<(u8, u32)> {
+    let Some(r) = parse_request(pdu) else {
+        return Vec::new();
+    };
+    let p = r.parameters;
+    if r.pdu_type == 0x07 || !matches!(p.first(), Some(0x04 | 0x05)) || p.len() < 14 {
+        return Vec::new();
+    }
+    let n = usize::from(get(p, 1)).max(1);
+    spec_chunks(n, &p[2..])
+        .into_iter()
+        .filter_map(parse_spec)
+        .map(|s| (s.area, s.db))
+        .collect()
 }

@@ -597,3 +597,60 @@ pub fn encode_download_fragment_response(
 pub fn encode_download_ended_response(reference: u16) -> Result<Vec<u8>, EncodeError> {
     s7::encode_ack_data(reference, &[DOWNLOAD_ENDED_FUNCTION], &[])
 }
+
+const COMPACT_HEADER_SIZE: usize = 36;
+const BLOCK_FOOTER_SIZE: usize = 56;
+
+/// Read block information from a whole block as [`crate::Client::full_upload`] returns it, without a
+/// PLC (native Snap7's `Cli_GetPgBlockInfo`): the 36-byte compact header, whose load size must equal
+/// the block's length, the MC7 code and the 56-byte footer with the author, family and name.
+///
+/// `block_type` and `sub_block_type` are both the header's sub-block type (0x0A for a DB), as Snap7
+/// reports it; `checksum` and `version` are 0, as Snap7 leaves them; the dates are the header's 6
+/// bytes (milliseconds, days since 1984), as in [`decode_block_info`].
+pub fn decode_pg_block_info(block: &[u8]) -> Result<BlockInfo, DecodeError> {
+    if block.len() < COMPACT_HEADER_SIZE {
+        return Err(DecodeError::UnexpectedEnd {
+            offset: 0,
+            needed: COMPACT_HEADER_SIZE,
+            available: block.len(),
+        });
+    }
+    let word = |i: usize| u16::from_be_bytes([block[i], block[i + 1]]);
+    let load = u32::from_be_bytes([block[8], block[9], block[10], block[11]]);
+    if load as usize != block.len() {
+        return Err(DecodeError::field(
+            8,
+            format!(
+                "block header gives a load size of {load} for {} bytes",
+                block.len()
+            ),
+        ));
+    }
+    let mc7 = word(34);
+    if COMPACT_HEADER_SIZE + mc7 as usize + BLOCK_FOOTER_SIZE > block.len() {
+        return Err(DecodeError::field(
+            34,
+            format!("MC7 code of {mc7} bytes leaves no room for the footer"),
+        ));
+    }
+    let footer = block.len() - BLOCK_FOOTER_SIZE;
+    Ok(BlockInfo {
+        block_type: block[5],
+        sub_block_type: block[5],
+        number: word(6),
+        language: block[4],
+        flags: block[3],
+        mc7_size: mc7,
+        load_size: load,
+        local_data_size: word(32),
+        sbb_size: word(28),
+        checksum: 0,
+        version: 0,
+        code_date_raw: block[16..22].to_vec(),
+        interface_date_raw: block[22..28].to_vec(),
+        author: fixed_ascii(block, footer + 20, 8)?,
+        family: fixed_ascii(block, footer + 28, 8)?,
+        name: fixed_ascii(block, footer + 36, 8)?,
+    })
+}

@@ -20,6 +20,9 @@ dependencies:
   port, exchanges BSEND/BRCV and USEND/URCV data with a peer as an active or passive `Partner`, and
   encodes and reads PROFINET DCP discovery frames
 - runs a server emulator (`s7::server::Server`) with python-snap7's behaviour, for tests without a PLC
+- has native Snap7's extras: asynchronous calls (`client.as_db_read(1, 0, 4)` returns a job to `wait` on),
+  `Client::exec_time`, offline block parsing (`blocks::decode_pg_block_info`), and server events, masks,
+  area locks, a read/write area callback and a client limit
 
 Every codec is checked against the [s7-lean](https://github.com/gijzelaerr/s7-lean) conformance corpus, and
 the client and server emulator against python-snap7's.
