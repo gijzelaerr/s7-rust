@@ -64,3 +64,12 @@ jobs:
         run: |
           python -m pip install --quiet "python-snap7 @ git+https://github.com/gijzelaerr/python-snap7@$(cat PYTHON_SNAP7_PIN)"
           python integration/run.py
+
+  snap7:
+    name: Against native Snap7
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Snap7's client against the Rust server, s7-cli against Snap7's server
+        run: python3 integration/snap7_compat.py

@@ -44,6 +44,8 @@ pub struct Download {
     block: u32,
     data: Vec<u8>,
     max_size: i64,
+    /// The MC7 size the request declared.
+    mc7: i64,
     phase: Phase,
     sequence: u16,
 }
@@ -541,9 +543,19 @@ fn szl_data(cpu: u8, id: usize) -> Option<Vec<u8>> {
             out.extend_from_slice(&[0xff, cpu]);
             out.extend_from_slice(&[0; 16]);
         }
+        // LENTHDR 2, N_DR 7, the IDs
         0x0000 => out.extend_from_slice(&[
-            0x00, 0x00, 0x00, 0x11, 0x00, 0x1c, 0x01, 0x31, 0x02, 0x32, 0x04, 0x24,
+            0x00, 0x02, 0x00, 0x07, 0x00, 0x00, 0x00, 0x11, 0x00, 0x1c, 0x00, 0xa0, 0x01, 0x31,
+            0x02, 0x32, 0x04, 0x24,
         ]),
+        // the diagnostic buffer: one record, event 0x4302 at 2024-01-01 00:00:00.000 (a Monday)
+        0x00a0 => {
+            out.extend_from_slice(&be16(20));
+            out.extend_from_slice(&be16(1));
+            out.extend_from_slice(&be16(0x4302));
+            out.extend_from_slice(&[0; 10]);
+            out.extend_from_slice(&[0x24, 0x01, 0x01, 0, 0, 0, 0, 0x02]);
+        }
         _ => return None,
     }
     Some(out)
@@ -770,7 +782,7 @@ fn start_upload(m: &Shared, c: &mut ClientState, sequence: usize, p: &[u8]) -> V
         return error_reply(sequence, 0xd209);
     };
     let mut params = vec![0x1d, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0];
-    params.extend(digits5(a.data.len() as u64 + 36));
+    params.extend(digits5(36 + a.data.len() as u64 + BLOCK_FOOTER_SIZE as u64));
     c.upload = Some(Upload {
         block: num as u32,
         offset: 0,
@@ -778,13 +790,18 @@ fn start_upload(m: &Shared, c: &mut ClientState, sequence: usize, p: &[u8]) -> V
     ack_data(sequence, &params, &[])
 }
 
+/// The footer an uploaded block ends with: Snap7's `TS7BlockFooter` (src/core/s7_types.h in
+/// davenardella/snap7).
+const BLOCK_FOOTER_SIZE: usize = 56;
+
+/// The 36-byte header of a block with `size` bytes of MC7 code and the footer.
 fn compact_header(block: u32, size: usize) -> Option<Vec<u8>> {
     if block > 65535 || size > 65535 {
         return None;
     }
     let mut h = vec![0, 0, 1, 0, 5, 0x0a];
     h.extend_from_slice(&be16(block as usize));
-    h.extend_from_slice(&be32(size + 36));
+    h.extend_from_slice(&be32(36 + size + BLOCK_FOOTER_SIZE));
     h.extend_from_slice(&[0; 22]);
     h.extend_from_slice(&be16(size));
     Some(h)
@@ -797,16 +814,18 @@ fn upload(m: &Shared, c: &mut ClientState, sequence: usize, p: &[u8]) -> Vec<u8>
     if !(p.len() == 8 && p[0] == 0x1e && p[7] == 1) {
         return error_reply(sequence, 0x8104);
     }
-    let block: &[u8] = m.lookup(0x84, u.block).map_or(&[], |a| &a.data);
+    let code: &[u8] = m.lookup(0x84, u.block).map_or(&[], |a| &a.data);
+    let mut block = code.to_vec();
+    block.extend_from_slice(&[0; BLOCK_FOOTER_SIZE]);
     let header = if u.offset == 0 {
-        compact_header(u.block, block.len())
+        compact_header(u.block, code.len())
     } else {
         Some(Vec::new())
     };
     let Some(mut payload) = header else {
         return error_reply(sequence, 0x8000);
     };
-    let chunk = slice(block, u.offset, 462 - payload.len());
+    let chunk = slice(&block, u.offset, 462 - payload.len());
     let offset = u.offset + chunk.len();
     payload.extend_from_slice(chunk);
     let mut data = be16(payload.len()).to_vec();
@@ -830,7 +849,7 @@ fn end_upload(m: &Shared, c: &mut ClientState, sequence: usize, p: &[u8]) -> Vec
     let Some(a) = m.lookup(0x84, u.block) else {
         return error_reply(sequence, 0x8000);
     };
-    if u.offset < a.data.len() {
+    if u.offset < a.data.len() + BLOCK_FOOTER_SIZE {
         return error_reply(sequence, 0x8104);
     }
     c.upload = None;
@@ -865,17 +884,39 @@ fn request_download(
     let Some(a) = m.lookup(0x84, num as u32) else {
         return error_reply(sequence, 0x8104);
     };
-    if declared > a.data.len() as i64 || mc7 > declared {
+    // Bytes that fit the DB are stored as they are; a larger download must be a block whose MC7 code fits.
+    let cap = a.data.len() as i64;
+    if mc7 > declared || !(declared <= cap || (mc7 <= cap && declared >= mc7 + 36)) {
         return error_reply(sequence, 0x8104);
     }
     c.download = Some(Download {
         block: num as u32,
         data: Vec::new(),
         max_size: declared,
+        mc7,
         phase: Phase::StartAck,
         sequence: sequence as u16,
     });
     ack_data(sequence, &[0x1a], &[])
+}
+
+/// Whether downloaded bytes are a DB block: a compact header (format 1, language DB) declaring `mc7` bytes of MC7
+/// code, which the bytes hold after the header.
+fn is_block(data: &[u8], mc7: i64) -> bool {
+    mc7 >= 0
+        && data.len() as i64 >= 36 + mc7
+        && data[2] == 1
+        && data[4] == 5
+        && val16(data[34], data[35]) as i64 == mc7
+}
+
+/// What a download stores at the start of its DB: a block's MC7 code, other bytes as they are.
+fn downloaded_bytes(d: &Download) -> &[u8] {
+    if is_block(&d.data, d.mc7) {
+        &d.data[36..36 + d.mc7 as usize]
+    } else {
+        &d.data
+    }
 }
 
 fn service_request(d: &mut Download, function: u8) -> Vec<u8> {
@@ -928,14 +969,14 @@ fn download_response(m: &mut Shared, c: &mut ClientState, pdu: &[u8]) -> Option<
             if params != [0x1c] || !data.is_empty() || d.data.len() as i64 != d.max_size {
                 return reject(c);
             }
+            let stored = downloaded_bytes(&d);
             let Some(a) = m.lookup_mut(0x84, d.block) else {
                 return reject(c);
             };
-            if d.data.len() >= a.data.len() {
-                a.data = d.data.clone();
-            } else {
-                a.data[..d.data.len()].copy_from_slice(&d.data);
+            if stored.len() > a.data.len() {
+                return reject(c);
             }
+            a.data[..stored.len()].copy_from_slice(stored);
             c.download = None;
             None
         }

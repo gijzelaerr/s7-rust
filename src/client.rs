@@ -786,7 +786,8 @@ impl Client {
         Ok(data)
     }
 
-    /// Upload a DB without its 36-byte compact block header (python-snap7's `upload`).
+    /// Upload a DB's MC7 code: as many bytes after the 36-byte compact block header as the header declares (a
+    /// footer follows them), as python-snap7's `upload` returns it.
     pub fn upload(&mut self, number: usize) -> Result<Vec<u8>, Error> {
         let data = self.upload_block(BlockType::DB, number)?;
         if data.len() < 36 {
@@ -794,7 +795,14 @@ impl Client {
                 "first upload response is missing its compact block header".into(),
             ));
         }
-        Ok(data[36..].to_vec())
+        let size = usize::from(u16::from_be_bytes([data[34], data[35]]));
+        if 36 + size > data.len() {
+            return Err(Error::InvalidArgument(format!(
+                "uploaded block declares {size} bytes of MC7 code but holds {}",
+                data.len() - 36
+            )));
+        }
+        Ok(data[36..36 + size].to_vec())
     }
 
     /// Upload a whole block, header and footer included.
@@ -1005,9 +1013,30 @@ impl Client {
         Ok(userdata::decode_szl(rid, rindex, &rest)?)
     }
 
-    /// The list of SZL IDs the CPU has (SZL 0x0000), as raw bytes.
+    /// The SZL IDs the CPU has (SZL 0x0000), two big-endian bytes each, without the SZL header, as python-snap7's
+    /// `read_szl_list` returns them.
     pub fn read_szl_list(&mut self) -> Result<Vec<u8>, Error> {
-        self.read_szl_raw(0x0000, 0)
+        let data = self.read_szl_raw(0x0000, 0)?;
+        if data.len() < 4 {
+            return Err(Error::InvalidArgument(format!(
+                "SZL 0x0000 reply too short for its header: {} bytes",
+                data.len()
+            )));
+        }
+        let record_length = u16::from_be_bytes([data[0], data[1]]);
+        let count = usize::from(u16::from_be_bytes([data[2], data[3]]));
+        if record_length != 2 {
+            return Err(Error::InvalidArgument(format!(
+                "SZL 0x0000 record length is {record_length}, expected 2"
+            )));
+        }
+        if data.len() < 4 + 2 * count {
+            return Err(Error::InvalidArgument(format!(
+                "SZL 0x0000 announces {count} IDs but holds {}",
+                (data.len() - 4) / 2
+            )));
+        }
+        Ok(data[4..4 + 2 * count].to_vec())
     }
 
     /// CPU identification (SZL 0x001C), as python-snap7's `get_cpu_info` reads it.
