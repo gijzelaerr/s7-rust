@@ -71,6 +71,13 @@ python -m pip install "python-snap7 @ git+https://github.com/gijzelaerr/python-s
 python integration/run.py
 ```
 
+## Releasing
+
+Set the version in `Cargo.toml`, rename the `Unreleased` section of `CHANGELOG.md` to it, and publish a GitHub
+release for the tag `vX.Y.Z`. The `Release` workflow checks that the tag matches the crate version, runs the
+tests and publishes the crate to crates.io. It runs in the `crates-io` environment and needs the secret
+`CARGO_REGISTRY_TOKEN`, a crates.io API token with the publish-new and publish-update scopes.
+
 ## Related projects
 
 This project is one of a family of open-source Siemens S7 libraries and tools:
