@@ -1,6 +1,7 @@
 //! Unofficial Rust implementation of the classic Siemens S7 protocol.
 #![forbid(unsafe_code)]
 
+pub mod asynchronous;
 pub mod blocks;
 pub mod client;
 mod client_tags;
@@ -24,6 +25,7 @@ pub mod transport;
 pub mod typed;
 pub mod userdata;
 
+pub use asynchronous::{AsyncJob, Op};
 pub use blocks::BlockType;
 pub use client::{Client, ConnectOptions, ReadItem, WriteItem};
 pub use error::{DecodeError, EncodeError, Error};

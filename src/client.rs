@@ -2,7 +2,7 @@
 
 use std::net::ToSocketAddrs;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::blocks::{self, BlockCounts, BlockInfo, BlockType};
 use crate::error::Error;
@@ -86,6 +86,8 @@ pub struct Client {
     connection: Option<IsoConnection>,
     pdu_length: usize,
     reference: u16,
+    exec_time: Duration,
+    pub(crate) on_done: Option<crate::asynchronous::AsCallback>,
 }
 
 const READ_OVERHEAD: usize = 18;
@@ -114,6 +116,8 @@ impl Client {
             connection: None,
             pdu_length: 0,
             reference: 0,
+            exec_time: Duration::ZERO,
+            on_done: None,
         };
         client.open()?;
         Ok(client)
@@ -156,6 +160,64 @@ impl Client {
         self.pdu_length = usize::from(negotiated.pdu_length);
         self.connection = Some(conn);
         Ok(())
+    }
+
+    /// How long the last read or write (area or multi-item) took, as native Snap7's
+    /// `Cli_GetExecTime`; an asynchronous job sets it to the whole job's duration.
+    pub fn exec_time(&self) -> Duration {
+        self.exec_time
+    }
+
+    pub(crate) fn set_exec_time(&mut self, d: Duration) {
+        self.exec_time = d;
+    }
+
+    fn timed<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let began = Instant::now();
+        let result = run(self);
+        self.exec_time = began.elapsed();
+        result
+    }
+
+    /// Read `count` elements (bytes, or counters/timers) of an area, split over as many requests as the PDU needs.
+    pub fn read_area(
+        &mut self,
+        area: Area,
+        db_number: u16,
+        start: usize,
+        count: usize,
+    ) -> Result<Vec<u8>, Error> {
+        self.timed(|c| c.read_area_untimed(area, db_number, start, count))
+    }
+
+    /// Write bytes (two per counter/timer) to an area, split over as many requests as the PDU needs.
+    pub fn write_area(
+        &mut self,
+        area: Area,
+        db_number: u16,
+        start: usize,
+        data: &[u8],
+    ) -> Result<(), Error> {
+        self.timed(|c| c.write_area_untimed(area, db_number, start, data))
+    }
+
+    /// Read several items with as few requests as fit the PDU (at most 20 items each).
+    /// An item too large for one request is read on its own with [`Client::read_area`].
+    /// Each result is the item's bytes or the PLC's return code for it.
+    pub fn read_multi_vars(
+        &mut self,
+        items: &[ReadItem],
+    ) -> Result<Vec<Result<Vec<u8>, Error>>, Error> {
+        self.timed(|c| c.read_multi_vars_untimed(items))
+    }
+
+    /// Write several items with as few requests as fit the PDU (at most 20 items each).
+    /// An item too large for one request is written on its own with [`Client::write_area`].
+    pub fn write_multi_vars(
+        &mut self,
+        items: &[WriteItem],
+    ) -> Result<Vec<Result<(), Error>>, Error> {
+        self.timed(|c| c.write_multi_vars_untimed(items))
     }
 
     fn next_reference(&mut self) -> u16 {
@@ -309,7 +371,7 @@ impl Client {
     }
 
     /// Read `count` elements (bytes, or counters/timers) of an area, split over as many requests as the PDU needs.
-    pub fn read_area(
+    fn read_area_untimed(
         &mut self,
         area: Area,
         db_number: u16,
@@ -355,7 +417,7 @@ impl Client {
     }
 
     /// Write bytes (two per counter/timer) to an area, split over as many requests as the PDU needs.
-    pub fn write_area(
+    fn write_area_untimed(
         &mut self,
         area: Area,
         db_number: u16,
@@ -476,7 +538,7 @@ impl Client {
     /// Read several items with as few requests as fit the PDU (at most 20 items each).
     /// An item too large for one request is read on its own with [`Client::read_area`].
     /// Each result is the item's bytes or the PLC's return code for it.
-    pub fn read_multi_vars(
+    fn read_multi_vars_untimed(
         &mut self,
         items: &[ReadItem],
     ) -> Result<Vec<Result<Vec<u8>, Error>>, Error> {
@@ -555,7 +617,7 @@ impl Client {
 
     /// Write several items with as few requests as fit the PDU (at most 20 items each).
     /// An item too large for one request is written on its own with [`Client::write_area`].
-    pub fn write_multi_vars(
+    fn write_multi_vars_untimed(
         &mut self,
         items: &[WriteItem],
     ) -> Result<Vec<Result<(), Error>>, Error> {
