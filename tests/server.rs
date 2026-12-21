@@ -54,3 +54,33 @@ fn reads_writes_and_control() {
         .is_err()
     );
 }
+
+#[test]
+fn snap7_szl_list_diagnostic_buffer_and_block_round_trip() {
+    let mut server = Server::new();
+    server.register_area(Area::DataBlocks, 1, (0..100u8).collect());
+    server.register_area(Area::DataBlocks, 2, vec![0; 100]);
+    let port = server.start("127.0.0.1:0").unwrap();
+    let mut client = connect(port);
+
+    let ids = client.read_szl_list().unwrap();
+    assert_eq!(ids.len(), 14);
+    assert!(ids.chunks(2).any(|id| id == [0x00, 0xa0]));
+    let diagnostic = client.read_szl_raw(0x00a0, 0).unwrap();
+    assert_eq!(diagnostic[..6], [0, 20, 0, 1, 0x43, 0x02]);
+
+    // Snap7's block layout: 36-byte header, the MC7 code, a 56-byte footer.
+    let full = client.full_upload(s7::BlockType::DB, 1).unwrap();
+    assert_eq!(full.len(), 36 + 100 + 56);
+    assert_eq!(full[36..136], (0..100u8).collect::<Vec<_>>()[..]);
+    assert_eq!(client.upload(1).unwrap(), (0..100u8).collect::<Vec<_>>());
+
+    // The uploaded block downloads back into a DB of its MC7 size.
+    client.download(&full, Some(2)).unwrap();
+    assert_eq!(
+        client.db_read(2, 0, 100).unwrap(),
+        (0..100u8).collect::<Vec<_>>()
+    );
+    client.disconnect();
+    server.stop();
+}

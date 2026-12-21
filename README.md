@@ -71,7 +71,11 @@ git clone https://github.com/gijzelaerr/s7-lean .corpus && git -C .corpus checko
 python .corpus/integration/conformance.py check-oracle --kinds "$(cat CORPUS_KINDS)" target/release/s7-decode-oracle
 python -m pip install "python-snap7 @ git+https://github.com/gijzelaerr/python-snap7@$(cat PYTHON_SNAP7_PIN)"
 python integration/run.py
+python integration/snap7_compat.py   # Linux/macOS: native Snap7's client vs the Rust server, s7-cli vs Snap7's server
 ```
+
+`integration/snap7_compat.py` clones [Snap7](https://github.com/davenardella/snap7) at a pinned revision and builds
+it with the harness in `integration/native_snap7/` (needs git and a C++ compiler); every check must pass.
 
 ## Releasing
 
