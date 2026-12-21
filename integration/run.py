@@ -375,7 +375,11 @@ def python_reference(port: int) -> list[str]:
     c.compress(1000)
     c.copy_ram_to_rom(1000)
     line("control", "ok")
-    line("force_table", len(c.read_force_table()))
+    try:  # SZL 0x0025, process image partitions: the emulator refuses it
+        c.read_szl(0x0025, 0)
+        line("process_image_partitions", "answered")
+    except Exception:
+        line("process_image_partitions", "refused")
     c.force_bit(Area.PA, 0, 3, True)
     line("force_bit", c.ab_read(0, 1).hex())
     c.disconnect()

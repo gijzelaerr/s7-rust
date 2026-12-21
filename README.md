@@ -9,7 +9,7 @@ dependencies:
 - reads and writes data blocks, inputs, outputs, markers, counters and timers, split over as many requests as
   the negotiated PDU needs, and several items per request
 - lists, uploads, downloads and deletes blocks, reads SZLs, CPU, CP, order code and protection information,
-  the diagnostic buffer and the force table
+  the diagnostic buffer and the process image partitions (SZL 0x0025)
 - sets and reads the clock, starts and stops the CPU, sets the session password, and connects through
   S7 routing
 - reads and writes typed DB values (`db_read_int`, `db_write_real`, `db_read_string` and the rest of

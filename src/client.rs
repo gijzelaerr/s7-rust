@@ -1141,13 +1141,17 @@ impl Client {
         Ok(szl::parse_diagnostic_buffer(&szl)?)
     }
 
-    /// The force table (SZL 0x0025); empty when the CPU has none or refuses the list.
-    pub fn read_force_table(&mut self) -> Result<Vec<szl::ForceEntry>, Error> {
-        match self.read_szl_raw(0x0025, 0) {
-            Ok(raw) => Ok(szl::parse_force_table(&raw)),
-            Err(Error::Decode(_)) => Ok(Vec::new()),
-            Err(e) => Err(e),
-        }
+    /// Which process image partitions are assigned to which OBs (SZL 0x0025), or only those of `ob`
+    /// (SZL 0x0225). S7-300/S7-400 CPUs answer it; S7-1200/S7-1500 CPUs refuse it.
+    pub fn read_process_image_partitions(
+        &mut self,
+        ob: Option<u16>,
+    ) -> Result<Vec<szl::ProcessImagePartition>, Error> {
+        let szl = match ob {
+            None => self.read_szl(0x0025, 0)?,
+            Some(ob) => self.read_szl(0x0225, ob)?,
+        };
+        Ok(szl::parse_process_image_partitions(&szl)?)
     }
 
     /// Set or clear one bit of the inputs or outputs (read-modify-write of the process image).
