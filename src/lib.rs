@@ -21,6 +21,7 @@ pub mod szl;
 pub mod tags;
 pub mod tagvalue;
 pub mod transport;
+pub mod typed;
 pub mod userdata;
 
 pub use blocks::BlockType;
