@@ -254,28 +254,61 @@ pub fn parse_diagnostic_buffer(szl: &Szl) -> Result<Vec<DiagnosticEntry>, Decode
         .collect())
 }
 
-/// One forced bit of the force table (SZL 0x0025).
+/// One record of SZL 0x0025, "assignment of process image partitions to OBs" (Siemens, S7-300/S7-400
+/// system status list). SZL 0x0025 is not a force table: no S7 CPU reports forced bits through an SZL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ForceEntry {
-    /// 0x0081 inputs, 0x0082 outputs.
-    pub area: u16,
-    pub byte_offset: u16,
-    pub bit: u8,
-    pub value: bool,
+pub struct ProcessImagePartition {
+    /// Process image partition number (0 is OB 1's).
+    pub partition: u8,
+    /// `PPI_use`: bit 0 inputs and bit 1 outputs are updated by the system for the OB, bit 2 inputs and bit 3
+    /// outputs by SYNC_PI/SYNC_PO in a clock-synchronous interrupt OB.
+    pub usage: u8,
+    /// The OB the partition is assigned to.
+    pub ob: u8,
 }
 
-/// The 8-byte entries of an SZL 0x0025 reply (`d` with its LENTHDR/N_DR header); a short tail is ignored.
-pub fn parse_force_table(d: &[u8]) -> Vec<ForceEntry> {
-    d.get(4..)
-        .unwrap_or_default()
-        .as_chunks::<8>()
+/// The four-byte records of an SZL 0x0025, 0x0125 or 0x0225 reply (partition, usage, OB, reserved), as
+/// python-snap7's `parse_process_image_partitions_szl` reads them. The reserved byte is not read.
+pub fn parse_process_image_partitions(
+    szl: &Szl,
+) -> Result<Vec<ProcessImagePartition>, DecodeError> {
+    let expected = szl.record_length as usize * szl.record_count as usize;
+    if szl.data.len() != expected {
+        return Err(DecodeError::field(
+            0,
+            format!(
+                "SZL records require {expected} data bytes, got {}",
+                szl.data.len()
+            ),
+        ));
+    }
+    if !matches!(szl.id, 0x0025 | 0x0125 | 0x0225) {
+        return Err(DecodeError::field(
+            0,
+            format!(
+                "expected process image partitions (SZL 0x0025, 0x0125 or 0x0225), got {:#06x}",
+                szl.id
+            ),
+        ));
+    }
+    if szl.record_length != 4 {
+        return Err(DecodeError::field(
+            0,
+            format!(
+                "process image partition records are 4 bytes, got {}",
+                szl.record_length
+            ),
+        ));
+    }
+    Ok(szl
+        .data
+        .as_chunks::<4>()
         .0
         .iter()
-        .map(|e| ForceEntry {
-            area: u16::from_be_bytes([e[0], e[1]]),
-            byte_offset: u16::from_be_bytes([e[2], e[3]]),
-            bit: e[4],
-            value: e[5] != 0,
+        .map(|r| ProcessImagePartition {
+            partition: r[0],
+            usage: r[1],
+            ob: r[2],
         })
-        .collect()
+        .collect())
 }

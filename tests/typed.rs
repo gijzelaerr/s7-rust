@@ -73,9 +73,52 @@ fn forcing_the_process_image() {
     assert_eq!(c.read_area(Area::Inputs, 0, 20, 1).unwrap(), [0x80]);
     assert!(c.force_bit(Area::DataBlocks, 0, 0, true).is_err());
     assert!(c.force_bit(Area::Outputs, 0, 8, true).is_err());
-    // The emulator does not serve SZL 0x0025: the table is empty and the connection stays usable.
-    assert!(c.read_force_table().unwrap().is_empty());
+    // The emulator does not serve SZL 0x0025, like an S7-1200/1500: the refusal is an error and the
+    // connection stays usable.
+    assert!(c.read_process_image_partitions(None).is_err());
     assert_eq!(c.read_area(Area::Outputs, 0, 20, 1).unwrap(), [0x01]);
     c.disconnect();
     server.stop();
+}
+
+#[test]
+fn process_image_partition_records() {
+    use s7::szl::{ProcessImagePartition, parse_process_image_partitions};
+    use s7::userdata::Szl;
+    let szl = |id: u16, record_length: u16, record_count: u16, data: &[u8]| Szl {
+        id,
+        index: 0,
+        record_length,
+        record_count,
+        data: data.to_vec(),
+    };
+    let records = [0, 0x03, 1, 0, 3, 0x0c, 61, 0xaa];
+    let want = vec![
+        ProcessImagePartition {
+            partition: 0,
+            usage: 3,
+            ob: 1,
+        },
+        ProcessImagePartition {
+            partition: 3,
+            usage: 0x0c,
+            ob: 61,
+        },
+    ];
+    for id in [0x0025, 0x0125, 0x0225] {
+        assert_eq!(
+            parse_process_image_partitions(&szl(id, 4, 2, &records)).unwrap(),
+            want
+        );
+    }
+    assert!(
+        parse_process_image_partitions(&szl(0x0025, 4, 0, &[]))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(parse_process_image_partitions(&szl(0x0f25, 4, 2, &records)).is_err());
+    assert!(parse_process_image_partitions(&szl(0x0024, 4, 2, &records)).is_err());
+    assert!(parse_process_image_partitions(&szl(0x0025, 8, 1, &records)).is_err());
+    assert!(parse_process_image_partitions(&szl(0x0025, 4, 3, &records)).is_err());
+    assert!(parse_process_image_partitions(&szl(0x0025, 4, 1, &records[..3])).is_err());
 }
