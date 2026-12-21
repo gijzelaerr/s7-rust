@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0 (2026-12-21)
+
 - Typed DB access on `Client`: python-snap7's `db_read_*`/`db_write_*` (`db_read_bool` to `db_write_wstring`),
   with the STRING and WSTRING codecs in `s7::typed`.
 - Codecs for S7 jobs, acknowledgements, USER_DATA, SZL, clock, block, upload and download services,
