@@ -199,7 +199,14 @@ fn main() -> Result<(), s7::Error> {
     c.compress()?;
     c.copy_ram_to_rom()?;
     line("control", "ok");
-    line("force_table", c.read_force_table()?.len());
+    line(
+        "process_image_partitions",
+        if c.read_process_image_partitions(None).is_ok() {
+            "answered"
+        } else {
+            "refused"
+        },
+    );
     c.force_bit(Area::Outputs, 0, 3, true)?;
     line("force_bit", hex::encode(&c.ab_read(0, 1)?));
     c.disconnect();
