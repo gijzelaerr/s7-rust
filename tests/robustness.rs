@@ -150,3 +150,10 @@ fn a_reply_that_trickles_in_times_out() {
     assert!(!client.is_connected());
     plc.join().unwrap(); // ends once the client has closed its socket
 }
+
+#[test]
+fn a_specification_with_an_impossible_bit_has_no_offset() {
+    let entries = s7::dbspec::parse_specification("2.7 a BOOL\n2.302 b BOOL\n");
+    assert_eq!(entries[0].offset(), Some((2, Some(7))));
+    assert_eq!(entries[1].offset(), None);
+}
