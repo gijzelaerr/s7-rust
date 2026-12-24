@@ -11,6 +11,8 @@ pub const COTP_CR: u8 = 0xe0;
 pub const COTP_CC: u8 = 0xd0;
 pub const COTP_DR: u8 = 0x80;
 pub const COTP_DT: u8 = 0xf0;
+/// The most bytes [`IsoConnection::receive`] reassembles into one PDU.
+const MAX_REASSEMBLED: usize = 1 << 20;
 const PARAM_TPDU_SIZE: u8 = 0xc0;
 const PARAM_CALLING_TSAP: u8 = 0xc1;
 const PARAM_CALLED_TSAP: u8 = 0xc2;
@@ -30,6 +32,9 @@ impl Tsap {
         }
     }
 }
+
+/// The longest remote TSAP a connection request (at most 254 bytes after its length) can hold.
+const MAX_TSAP: usize = 239;
 
 /// Wrap a payload in a TPKT header (version 3).
 pub fn encode_tpkt(payload: &[u8]) -> Result<Vec<u8>, Error> {
@@ -128,7 +133,8 @@ pub fn decode_connection_confirm(data: &[u8]) -> Result<ConnectionConfirm, Error
     })
 }
 
-/// Decode a COTP data TPDU and return its user data (class 0: TPDU number 0).
+/// Decode a COTP data TPDU and return its user data (class 0: TPDU number 0). The user data is a
+/// whole PDU only when the EOT bit (0x80 of the third byte) is set.
 pub fn decode_cotp_data(data: &[u8]) -> Result<&[u8], Error> {
     if data.len() < 3 {
         return Err(Error::Connection("invalid COTP DT: too short".into()));
@@ -225,6 +231,14 @@ impl IsoConnection {
             peer_reference: 0,
             tpdu_size: 1 << settings.tpdu_size_exponent,
         };
+        if let Tsap::Bytes(b) = &settings.remote_tsap
+            && b.len() > MAX_TSAP
+        {
+            return Err(Error::InvalidArgument(format!(
+                "remote TSAP of {} bytes, at most {MAX_TSAP} fit",
+                b.len()
+            )));
+        }
         let cr = encode_connection_request(
             1,
             settings.local_tsap,
@@ -328,10 +342,29 @@ impl IsoConnection {
         self.write_all(&frame)
     }
 
-    /// Receive one S7 PDU.
+    /// Receive one S7 PDU, reassembling it when the peer split it over several COTP data TPDUs.
     pub fn receive(&mut self) -> Result<Vec<u8>, Error> {
-        let tpdu = self.read_tpkt()?;
-        Ok(decode_cotp_data(&tpdu)?.to_vec())
+        let mut pdu = Vec::new();
+        let mut started = false;
+        loop {
+            let tpdu = match self.read_tpkt() {
+                Err(Error::Timeout) if started => {
+                    return Err(Error::Connection("timeout in the middle of a PDU".into()));
+                }
+                other => other?,
+            };
+            pdu.extend_from_slice(decode_cotp_data(&tpdu)?);
+            if pdu.len() > MAX_REASSEMBLED {
+                return Err(Error::Connection(format!(
+                    "a PDU of more than {MAX_REASSEMBLED} bytes"
+                )));
+            }
+            // the EOT bit; decode_cotp_data has checked the length
+            if tpdu[2] & 0x80 != 0 {
+                return Ok(pdu);
+            }
+            started = true;
+        }
     }
 
     /// Receive one S7 PDU, waiting at most `timeout`; `Ok(None)` when nothing arrived.
