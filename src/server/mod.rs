@@ -31,7 +31,7 @@ pub use self::events::{
 pub use self::events::{Event, MaskKind, event_text};
 pub use self::model::Access;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -76,7 +76,8 @@ struct Inner {
     running: AtomicBool,
     clients: AtomicUsize,
     max_clients: AtomicUsize,
-    streams: Mutex<Vec<TcpStream>>,
+    /// A handle to every connected client, by an id of its own, for `stop` to close.
+    streams: Mutex<HashMap<u64, TcpStream>>,
     log: Mutex<EventLog>,
     callbacks: Mutex<Callbacks>,
     locked: Mutex<HashSet<(u8, u32)>>,
@@ -169,7 +170,7 @@ impl Server {
                 running: AtomicBool::new(false),
                 clients: AtomicUsize::new(0),
                 max_clients: AtomicUsize::new(DEFAULT_MAX_CLIENTS),
-                streams: Mutex::new(Vec::new()),
+                streams: Mutex::new(HashMap::new()),
                 log: Mutex::new(EventLog::default()),
                 callbacks: Mutex::new(Callbacks::default()),
                 locked: Mutex::new(HashSet::new()),
@@ -235,7 +236,7 @@ impl Server {
             .iter_mut()
             .find(|a| a.code == code && a.index == index)
         {
-            Some(a) if start + data.len() <= a.data.len() => {
+            Some(a) if start <= a.data.len() && data.len() <= a.data.len() - start => {
                 a.data[start..start + data.len()].copy_from_slice(data);
                 true
             }
@@ -292,17 +293,15 @@ impl Server {
     /// Stop listening, close every client connection and set the CPU to STOP.
     pub fn stop(&mut self) {
         let was_running = self.inner.running.swap(false, Ordering::SeqCst);
+        for s in lock(&self.inner.streams).values() {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+        // Wake the clients waiting for a locked area; with the lock held, so that none is between
+        // its check of `running` and its wait.
+        drop(lock(&self.inner.locked));
+        self.inner.area_free.notify_all();
         if let Some(h) = self.listener.take() {
             let _ = h.join();
-        }
-        for s in self
-            .inner
-            .streams
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .drain(..)
-        {
-            let _ = s.shutdown(Shutdown::Both);
         }
         self.shared().cpu = 4;
         if was_running {
@@ -435,6 +434,7 @@ impl Drop for Server {
 
 fn accept_loop(inner: &Arc<Inner>, listener: &TcpListener) {
     let mut workers: Vec<JoinHandle<()>> = Vec::new();
+    let mut next_id = 0u64;
     while inner.running.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((stream, peer)) => {
@@ -450,17 +450,17 @@ fn accept_loop(inner: &Arc<Inner>, listener: &TcpListener) {
                 let _ = stream.set_nonblocking(false);
                 let _ = stream.set_nodelay(true);
                 if let Ok(clone) = stream.try_clone() {
-                    inner
-                        .streams
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(clone);
+                    lock(&inner.streams).insert(next_id, clone);
                 }
+                let id = next_id;
+                next_id += 1;
                 let inner = Arc::clone(inner);
                 workers.push(thread::spawn(move || {
                     if handle_client(&inner, stream, sender).is_err() {
                         inner.emit_code(EVC_CLIENT_EXCEPTION, sender);
                     }
+                    // the last handle to the socket: dropping it closes the connection
+                    lock(&inner.streams).remove(&id);
                     inner.clients.fetch_sub(1, Ordering::SeqCst);
                     inner.emit_code(EVC_CLIENT_DISCONNECTED, sender);
                 }));
@@ -547,7 +547,9 @@ fn handle_client(inner: &Inner, mut stream: TcpStream, sender: u32) -> io::Resul
                 break;
             }
         }
-        let (frames, pending) = serve_pdu(inner, &mut client, &pdu, sender);
+        let Some((frames, pending)) = serve_pdu(inner, &mut client, &pdu, sender) else {
+            return Ok(());
+        };
         for e in &pending {
             inner.emit(e);
         }
@@ -562,13 +564,13 @@ fn handle_client(inner: &Inner, mut stream: TcpStream, sender: u32) -> io::Resul
 
 /// Serve one PDU: with the read/write area callback when one is set and the PDU is a read or
 /// write job, else from the areas once no item's area is locked. Returns the frames to send and
-/// the data events.
+/// the data events; `None` when the server stops while an area is locked.
 fn serve_pdu(
     inner: &Inner,
     client: &mut ClientState,
     pdu: &[u8],
     sender: u32,
-) -> (Vec<Vec<u8>>, Vec<Event>) {
+) -> Option<(Vec<Vec<u8>>, Vec<Event>)> {
     let now = PlcDateTime::now_utc();
     let areas = item_areas(pdu);
     if !areas.is_empty() {
@@ -580,11 +582,14 @@ fn serve_pdu(
                 pending: Vec::new(),
             };
             let frames = serve_with(&now, &mut Shared::default(), client, pdu, &mut hooks);
-            return (frames, hooks.pending);
+            return Some((frames, hooks.pending));
         }
     }
     let mut locked = lock(&inner.locked);
     while areas.iter().any(|k| locked.contains(k)) {
+        if !inner.running.load(Ordering::SeqCst) {
+            return None;
+        }
         locked = inner
             .area_free
             .wait(locked)
@@ -597,5 +602,5 @@ fn serve_pdu(
     };
     let frames = serve_with(&now, &mut lock(&inner.shared), client, pdu, &mut hooks);
     drop(locked);
-    (frames, hooks.pending)
+    Some((frames, hooks.pending))
 }

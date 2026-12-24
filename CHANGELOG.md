@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The client reassembles a PDU that the PLC splits over several COTP data TPDUs; before, it took the first part for
+  the whole PDU.
+- A rack above 7, a slot above 31 or a remote TSAP that does not fit a connection request is refused; before, they
+  were cut off and connected to another address.
+- With `auto_reconnect`, a continuation of an upload or of a segmented USER_DATA reply is no longer sent again on the
+  new connection, where it does not belong.
+- `Client::iso_exchange_buffer` closes the connection after a timeout, as the other calls do.
+- `Client::upload` and `read_szl_list` report a malformed reply as `Error::Decode`, not `Error::InvalidArgument`.
+- `Partner::b_recv` reports a timeout in the middle of a block as `Error::Connection`: the units already received are
+  acknowledged and lost.
+- Server: a client's socket is released when the client leaves; before, every connection kept one open until `stop`.
+  `stop` no longer hangs when a client waits for an area locked with `lock_area`.
 - Breaking: `Client::read_force_table`, `szl::ForceEntry` and `szl::parse_force_table` are gone. SZL 0x0025 is not a
   force table: Siemens defines it as the assignment of process image partitions to OBs, with 4-byte records, and no
   S7 CPU reports forced bits through an SZL. `Client::read_process_image_partitions(ob)` (SZL 0x0025, or 0x0225 for

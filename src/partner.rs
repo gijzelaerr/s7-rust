@@ -804,7 +804,14 @@ impl Partner {
     fn receive_loop(&mut self) -> Result<Received, Error> {
         let mut state = RecvState::new(self.recv_sequence);
         loop {
-            let frame = Frame::decode(&self.conn.receive()?)?;
+            let pdu = match self.conn.receive() {
+                // the units so far are acknowledged, so the partner does not send them again
+                Err(Error::Timeout) if state.fragmented => {
+                    return Err(Error::Connection("timeout in the middle of a block".into()));
+                }
+                other => other?,
+            };
+            let frame = Frame::decode(&pdu)?;
             let r_id = match &frame {
                 Frame::Bsend(u) => u.r_id,
                 Frame::Usend(f) => f.r_id,

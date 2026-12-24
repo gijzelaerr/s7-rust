@@ -90,6 +90,11 @@ pub struct Client {
     pub(crate) on_done: Option<crate::asynchronous::AsCallback>,
 }
 
+/// The PLC sent something that does not add up.
+fn protocol_error(message: impl Into<String>) -> Error {
+    Error::Decode(crate::DecodeError::field(0, message))
+}
+
 const READ_OVERHEAD: usize = 18;
 const WRITE_OVERHEAD: usize = 35;
 
@@ -105,6 +110,11 @@ impl Client {
         slot: u8,
         options: ConnectOptions,
     ) -> Result<Client, Error> {
+        if options.remote_tsap.is_none() && (rack > 7 || slot > 31) {
+            return Err(Error::InvalidArgument(format!(
+                "rack {rack} or slot {slot} out of range (0-7, 0-31)"
+            )));
+        }
         let remote = options
             .remote_tsap
             .clone()
@@ -294,12 +304,7 @@ impl Client {
             }
             Err(Error::Connection("too many stale replies".into()))
         })();
-        if let Err(e) = &result
-            && e.is_connection_lost()
-            && let Some(c) = self.connection.take()
-        {
-            c.close();
-        }
+        self.drop_lost_connection(&result);
         result
     }
 
@@ -344,8 +349,19 @@ impl Client {
     /// Exchange a raw S7 PDU (python-snap7's `iso_exchange_buffer`): the reply PDU is returned unchecked.
     pub fn iso_exchange_buffer(&mut self, pdu: &[u8]) -> Result<Vec<u8>, Error> {
         let conn = self.connection.as_mut().ok_or(Error::NotConnected)?;
-        conn.send(pdu)?;
-        conn.receive()
+        let result = conn.send(pdu).and_then(|()| conn.receive());
+        self.drop_lost_connection(&result);
+        result
+    }
+
+    /// Close the connection after a transport error or a timeout: a reply that arrives later
+    /// would be read as the answer to another request.
+    fn drop_lost_connection<T>(&mut self, result: &Result<T, Error>) {
+        if let Err(e) = result
+            && e.is_connection_lost()
+        {
+            self.disconnect();
+        }
     }
 
     fn read_chunk(&self, area: Area) -> Result<usize, Error> {
@@ -747,7 +763,7 @@ impl Client {
                 },
                 group,
                 subfunction,
-                true,
+                false, // the conversation ended with its connection
             )?;
             if next.data_unit_reference != first.data_unit_reference {
                 return Err(Error::Decode(crate::DecodeError::field(
@@ -830,7 +846,7 @@ impl Client {
         let mut data = Vec::new();
         let mut done = false;
         for _ in 0..1000 {
-            let (reference, response) = self.job(&|r| Ok(blocks::encode_upload(r, id)?), true)?;
+            let (reference, response) = self.job(&|r| Ok(blocks::encode_upload(r, id)?), false)?; // the upload ended with its connection
             let fragment = blocks::decode_upload_fragment(reference, &response)?;
             data.extend_from_slice(&fragment.data);
             if fragment.is_last {
@@ -843,7 +859,7 @@ impl Client {
                 "upload exceeded the fragment limit".into(),
             ));
         }
-        let (reference, response) = self.job(&|r| Ok(blocks::encode_end_upload(r, id)?), true)?;
+        let (reference, response) = self.job(&|r| Ok(blocks::encode_end_upload(r, id)?), false)?;
         blocks::decode_end_upload(reference, &response)?;
         Ok(data)
     }
@@ -853,13 +869,13 @@ impl Client {
     pub fn upload(&mut self, number: usize) -> Result<Vec<u8>, Error> {
         let data = self.upload_block(BlockType::DB, number)?;
         if data.len() < 36 {
-            return Err(Error::InvalidArgument(
-                "first upload response is missing its compact block header".into(),
+            return Err(protocol_error(
+                "first upload response is missing its compact block header",
             ));
         }
         let size = usize::from(u16::from_be_bytes([data[34], data[35]]));
         if 36 + size > data.len() {
-            return Err(Error::InvalidArgument(format!(
+            return Err(protocol_error(format!(
                 "uploaded block declares {size} bytes of MC7 code but holds {}",
                 data.len() - 36
             )));
@@ -1080,7 +1096,7 @@ impl Client {
     pub fn read_szl_list(&mut self) -> Result<Vec<u8>, Error> {
         let data = self.read_szl_raw(0x0000, 0)?;
         if data.len() < 4 {
-            return Err(Error::InvalidArgument(format!(
+            return Err(protocol_error(format!(
                 "SZL 0x0000 reply too short for its header: {} bytes",
                 data.len()
             )));
@@ -1088,12 +1104,12 @@ impl Client {
         let record_length = u16::from_be_bytes([data[0], data[1]]);
         let count = usize::from(u16::from_be_bytes([data[2], data[3]]));
         if record_length != 2 {
-            return Err(Error::InvalidArgument(format!(
+            return Err(protocol_error(format!(
                 "SZL 0x0000 record length is {record_length}, expected 2"
             )));
         }
         if data.len() < 4 + 2 * count {
-            return Err(Error::InvalidArgument(format!(
+            return Err(protocol_error(format!(
                 "SZL 0x0000 announces {count} IDs but holds {}",
                 (data.len() - 4) / 2
             )));
