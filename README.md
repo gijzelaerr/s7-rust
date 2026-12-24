@@ -80,6 +80,15 @@ python integration/snap7_compat.py   # Linux/macOS: native Snap7's client vs the
 `integration/snap7_compat.py` clones [Snap7](https://github.com/davenardella/snap7) at a pinned revision and builds
 it with the harness in `integration/native_snap7/` (needs git and a C++ compiler); every check must pass.
 
+`integration/stress.py` puts the client behind a proxy that delays, drops, repeats and damages the replies of the
+python-snap7 emulator, and checks that it never hangs, crashes or returns data of the wrong size, and that it recovers
+(CI runs it once a week, not on pull requests):
+
+```console
+cargo build --example stress
+python integration/stress.py -- target/debug/examples/stress
+```
+
 ## Releasing
 
 Set the version in `Cargo.toml`, rename the `Unreleased` section of `CHANGELOG.md` to it, and publish a GitHub

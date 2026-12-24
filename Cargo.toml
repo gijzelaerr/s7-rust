@@ -24,3 +24,8 @@ path = "src/bin/decode_oracle.rs"
 [[bin]]
 name = "s7-cli"
 path = "src/bin/cli.rs"
+
+# integration/stress.py runs it; not part of the published crate.
+[[example]]
+name = "stress"
+path = "integration/stress_client.rs"

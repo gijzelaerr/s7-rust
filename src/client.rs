@@ -249,7 +249,7 @@ impl Client {
 
     pub fn set_receive_timeout(&mut self, timeout: Duration) -> Result<(), Error> {
         self.options.receive_timeout = timeout;
-        match &self.connection {
+        match &mut self.connection {
             Some(c) => c.set_receive_timeout(timeout),
             None => Ok(()),
         }

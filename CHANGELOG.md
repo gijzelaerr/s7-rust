@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The client's the timeout bounds a whole reply. Before, every byte or fragment that arrived restarted it, so a PLC that
+  trickled its reply could hold a call for minutes. `Partner::set_receive_timeout`
+  and `IsoConnection::set_receive_timeout` take `&mut self` for it.
 - The client reassembles a PDU that the PLC splits over several COTP data TPDUs; before, it took the first part for
   the whole PDU.
 - A rack above 7, a slot above 31 or a remote TSAP that does not fit a connection request is refused; before, they

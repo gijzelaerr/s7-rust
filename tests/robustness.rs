@@ -130,3 +130,23 @@ fn stop_does_not_wait_for_a_locked_area() {
     assert_eq!(area.unwrap(), [0; 4]);
     assert!(job.wait().1.is_err());
 }
+
+#[test]
+fn a_reply_that_trickles_in_times_out() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let plc = thread::spawn(move || {
+        let mut s = handshake(&listener);
+        read_frame(&mut s);
+        // Empty data TPDUs that never end the reply, each within the timeout.
+        while s.write_all(&frame(&[2, 0xf0, 0x00])).is_ok() {
+            thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let mut client = Client::connect_with("127.0.0.1", 0, 1, options(port)).unwrap();
+    let start = std::time::Instant::now();
+    assert!(matches!(client.db_read(1, 0, 4), Err(Error::Connection(_))));
+    assert!(start.elapsed() < Duration::from_secs(3));
+    assert!(!client.is_connected());
+    plc.join().unwrap(); // ends once the client has closed its socket
+}

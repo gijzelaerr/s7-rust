@@ -665,7 +665,7 @@ impl Partner {
         self.stats
     }
 
-    pub fn set_receive_timeout(&self, timeout: Duration) -> Result<(), Error> {
+    pub fn set_receive_timeout(&mut self, timeout: Duration) -> Result<(), Error> {
         self.conn.set_receive_timeout(timeout)
     }
 
