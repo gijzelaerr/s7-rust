@@ -34,7 +34,7 @@ fn partner_frames_round_trip() {
     };
     let bytes = u.encode();
     assert_eq!(
-        s7::hex::encode(&bytes),
+        s7::internal::hex::encode(&bytes),
         "320700000007000c0011000112081246010001000000ff09000d12061300010203040003090807"
     );
     assert_eq!(BsendUnit::decode(&bytes).unwrap(), u);
@@ -110,7 +110,7 @@ fn ppi_exchange_and_requests() {
     assert_eq!(port.writes[1], ppi::encode_sd1(2, 0, 0x5c).unwrap());
     let req = ppi::read_request(1, PpiArea::V, 10, 4, 240).unwrap();
     assert_eq!(
-        s7::hex::encode(&req),
+        s7::internal::hex::encode(&req),
         "320100000001000e00000401120a10020004000184000050"
     );
     assert!(ppi::read_request(1, PpiArea::V, 0, 300, 240).is_err());
@@ -121,7 +121,7 @@ fn dcp_identify() {
     let mac = [2, 0, 0, 0, 0, 1];
     let req = discovery::identify_request(discovery::IDENTIFY_MULTICAST, mac, 0x1234);
     assert_eq!(
-        s7::hex::encode(&req),
+        s7::internal::hex::encode(&req),
         "010ecf0000000200000000018892fefe05000000123400800004ffff0000"
     );
     let response = DcpFrame {

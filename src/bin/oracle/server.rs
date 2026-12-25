@@ -1,8 +1,8 @@
 //! The server emulator kinds.
 
 use super::{bytes_hex, nat, payload, verdict};
-use s7::server::model::{Area, ClientState, Clock, Shared, serve};
-use s7::server::session::session;
+use s7::internal::model::{Area, ClientState, Clock, Shared, serve};
+use s7::internal::session::session;
 
 fn parse_area(text: &str) -> Option<Area> {
     let [code, index, ro, data] = text.split('.').collect::<Vec<_>>()[..] else {

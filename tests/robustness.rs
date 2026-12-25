@@ -10,11 +10,9 @@ use s7::server::Server;
 use s7::{Area, Client, ConnectOptions, Error};
 
 fn options(port: u16) -> ConnectOptions {
-    ConnectOptions {
-        port,
-        receive_timeout: Duration::from_millis(500),
-        ..ConnectOptions::default()
-    }
+    ConnectOptions::new()
+        .port(port)
+        .receive_timeout(Duration::from_millis(500))
 }
 
 fn read_frame(stream: &mut TcpStream) -> Vec<u8> {
@@ -106,16 +104,7 @@ fn stop_does_not_wait_for_a_locked_area() {
     let mut server = Server::new();
     server.register_area(Area::DataBlocks, 1, vec![0; 4]);
     let port = server.start("127.0.0.1:0").unwrap();
-    let client = Client::connect_with(
-        "127.0.0.1",
-        0,
-        1,
-        ConnectOptions {
-            port,
-            ..ConnectOptions::default()
-        },
-    )
-    .unwrap();
+    let client = Client::connect_with("127.0.0.1", 0, 1, ConnectOptions::new().port(port)).unwrap();
     assert!(server.lock_area(Area::DataBlocks, 1));
     let job = client.as_db_write(1, 0, vec![1]);
     thread::sleep(Duration::from_millis(200)); // let the request reach the lock

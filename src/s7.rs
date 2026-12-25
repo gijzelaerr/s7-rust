@@ -253,10 +253,10 @@ pub fn validate_response(
         ));
     }
     if response.error_class != 0 || response.error_code != 0 {
-        return Err(DecodeError::remote(
-            10,
-            format!("PLC error {}:{}", response.error_class, response.error_code),
-        ));
+        return Err(DecodeError::Plc {
+            class: response.error_class,
+            code: response.error_code,
+        });
     }
     if response.pdu_type != ACK_DATA_TYPE {
         return Err(DecodeError::field(
@@ -608,10 +608,7 @@ pub fn decode_area_read(
     let mut c = Cursor::new(&response.data);
     let code = c.u8()?;
     if code != 0xff {
-        return Err(DecodeError::remote(
-            RESPONSE_HEADER_SIZE + 2,
-            format!("read item failed with code {code}"),
-        ));
+        return Err(DecodeError::Item { code });
     }
     let transport = c.u8()?;
     let compatible = area.uses_element_address() && transport == BYTE_TRANSPORT_SIZE;
@@ -772,10 +769,7 @@ pub fn decode_area_write(reference: u16, response: &Response) -> Result<(), Deco
     }
     let code = response.data[0];
     if code != 0xff {
-        return Err(DecodeError::remote(
-            RESPONSE_HEADER_SIZE + 2,
-            format!("write item failed with code {code}"),
-        ));
+        return Err(DecodeError::Item { code });
     }
     Ok(())
 }

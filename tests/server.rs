@@ -1,11 +1,8 @@
 use s7::server::{CpuStatus, Server};
-use s7::{Area, Client, ConnectOptions};
+use s7::{Area, Client, ConnectOptions, Error};
 
 fn connect(port: u16) -> Client {
-    let options = ConnectOptions {
-        port,
-        ..ConnectOptions::default()
-    };
+    let options = ConnectOptions::new().port(port);
     Client::connect_with("127.0.0.1", 0, 1, options).unwrap()
 }
 
@@ -41,18 +38,7 @@ fn reads_writes_and_control() {
     assert!(server.area(Area::DataBlocks, 2).is_none());
     server.stop();
     assert!(!server.is_running());
-    assert!(
-        Client::connect_with(
-            "127.0.0.1",
-            0,
-            1,
-            ConnectOptions {
-                port,
-                ..ConnectOptions::default()
-            }
-        )
-        .is_err()
-    );
+    assert!(Client::connect_with("127.0.0.1", 0, 1, ConnectOptions::new().port(port)).is_err());
 }
 
 #[test]
@@ -83,4 +69,43 @@ fn snap7_szl_list_diagnostic_buffer_and_block_round_trip() {
     );
     client.disconnect();
     server.stop();
+}
+
+#[test]
+fn refusals_carry_the_code_of_the_plc() {
+    let mut server = Server::new();
+    server.register_area(Area::DataBlocks, 1, vec![0; 4]);
+    let mut client = connect(server.start("127.0.0.1:0").unwrap());
+    let missing = client.db_read(9, 0, 1).unwrap_err();
+    assert!(
+        matches!(
+            missing,
+            Error::ItemFailure {
+                index: 0,
+                code: 0x0a
+            }
+        ),
+        "{missing:?}"
+    );
+    assert!(!missing.is_connection_lost());
+    assert_eq!(
+        missing.to_string(),
+        "item 0 failed: object does not exist (0x0a)"
+    );
+    let missing = client.db_write(9, 0, &[1]).unwrap_err();
+    assert!(
+        matches!(missing, Error::ItemFailure { code: 0x0a, .. }),
+        "{missing:?}"
+    );
+    let refused = client.upload(9).unwrap_err();
+    assert!(matches!(refused, Error::Plc { .. }), "{refused:?}");
+    assert_eq!(client.db_read(1, 0, 1).unwrap(), [0]);
+    let error = Error::Plc {
+        class: 0xd4,
+        code: 0x01,
+    };
+    assert_eq!(
+        error.to_string(),
+        "the PLC refused the request: PLC error (0xd401)"
+    );
 }

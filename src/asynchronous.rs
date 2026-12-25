@@ -29,6 +29,7 @@ use crate::userdata::Szl;
 /// others in `s7_micro_client.h`), as its completion callback receives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum Op {
     ReadArea = 1,
     WriteArea = 2,

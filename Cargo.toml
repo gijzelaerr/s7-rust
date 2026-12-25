@@ -19,7 +19,13 @@ name = "s7"
 name = "s7-decode-oracle"
 path = "src/bin/decode_oracle.rs"
 
+[features]
+default = ["local-time"]
+# Client::set_plc_system_datetime and PlcDateTime::now_local, which need this machine's time zone.
+local-time = ["dep:chrono"]
+
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
 
 [[bin]]
 name = "s7-cli"

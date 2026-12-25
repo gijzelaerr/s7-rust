@@ -41,21 +41,9 @@ impl<'a> Cursor<'a> {
         Ok(u16::from_be_bytes([b[0], b[1]]))
     }
 
-    pub fn u24(&mut self) -> Result<u32, DecodeError> {
-        let b = self.bytes(3)?;
-        Ok(u32::from_be_bytes([0, b[0], b[1], b[2]]))
-    }
-
     pub fn u32(&mut self) -> Result<u32, DecodeError> {
         let b = self.bytes(4)?;
         Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
-    }
-
-    pub fn u64(&mut self) -> Result<u64, DecodeError> {
-        let b = self.bytes(8)?;
-        let mut a = [0u8; 8];
-        a.copy_from_slice(b);
-        Ok(u64::from_be_bytes(a))
     }
 
     pub fn bytes(&mut self, count: usize) -> Result<&'a [u8], DecodeError> {

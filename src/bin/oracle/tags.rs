@@ -2,8 +2,8 @@
 
 use super::{nat, payload, verdict};
 use s7::datetime::{Dt, Dtl};
-use s7::hex;
-use s7::optimizer::{self, ReadBlock, ReadItem};
+use s7::internal::hex;
+use s7::internal::optimizer::{self, ReadBlock, ReadItem};
 use s7::tags::{Dialect, Tag, TagArea, parse_tag};
 use s7::tagvalue::{Value, decode_tag, encode_tag};
 
