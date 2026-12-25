@@ -2,9 +2,21 @@
 
 ## Unreleased
 
+- Breaking: errors tell what the PLC answered. `Error::Plc { class, code }` is a refused request (0xd4 and 0x01 for
+  0xD401) and `Error::ItemFailure { index, code }` a refused item, now also for a read or write of one item. Before,
+  both were text in `Error::Decode(DecodeError::RemoteFailure { .. })`, which is gone.
+- Breaking: `Error`, `DecodeError`, `EncodeError`, `Op`, `ConnectOptions` and `PartnerOptions` are `#[non_exhaustive]`.
+  Build options with setters, `ConnectOptions::new().port(1102).auto_reconnect(true)`, instead of a struct literal,
+  and end a `match` on an error with a `_` arm.
+- Breaking: `Client::set_plc_system_datetime` sets this machine's local time, as python-snap7 does, not UTC. This needs
+  `chrono`; without the default feature `local-time` the method and the dependency are left out.
+- Breaking: the codec modules (`blocks`, `cursor`, `hex`, `optimizer`, `routing`, `s7`, `transport`, `userdata`,
+  `server::model`, `server::session`) are private. What the API uses is in the crate root: `BlockCounts`, `BlockInfo`,
+  `decode_pg_block_info`, `CpuState`, `PlcDateTime`, `Szl`, `Target`, `Tsap`, `remote_tsap`, `error_class_text` and
+  `return_code_text`.
 - The client's timeout bounds a whole reply. Before, every byte or fragment that arrived restarted it, so a PLC that
   trickled its reply could hold a call for minutes. `Partner::set_receive_timeout`
-  and `IsoConnection::set_receive_timeout` take `&mut self` for it.
+  takes `&mut self` for it.
 - `dbspec::Entry::offset` gives `None` for a BOOL with a bit above 255; it cut the bit off, so `2.302` gave bit 46.
 - The client reassembles a PDU that the PLC splits over several COTP data TPDUs; before, it took the first part for
   the whole PDU.
@@ -25,11 +37,11 @@
   and return the CPU's refusal as an error (S7-1200 and S7-1500 CPUs refuse it).
 - Native Snap7 features: asynchronous calls (`Client::as_db_read` and the other `as_*` methods move the client
   onto a thread and return an `AsyncJob` with `is_done`, `wait_timeout` and `wait`; `Client::spawn_job` for any
-  other operation; `set_as_callback`), `Client::exec_time`, and `blocks::decode_pg_block_info` (Snap7's
+  other operation; `set_as_callback`), `Client::exec_time`, and `decode_pg_block_info` (Snap7's
   `Cli_GetPgBlockInfo` layout).
 - Server: Snap7's event set and queue (`set_events_callback`, `set_read_events_callback`, `pick_event`,
   `clear_events`, `Event::text`), event and log masks (`mask`, `set_mask`), `lock_area`/`unlock_area`,
-  `set_rw_area_callback` and `set_max_clients`. `server::model::serve_with` takes item hooks.
+  `set_rw_area_callback` and `set_max_clients`.
 - Server: SZL 0x0000 lists its IDs with the SZL header and SZL 0x00A0 returns one diagnostic buffer entry, as
   native Snap7's client expects.
 - Server: an uploaded block ends with Snap7's 56-byte footer, so Snap7's `Cli_GetPgBlockInfo` and `Cli_Download`

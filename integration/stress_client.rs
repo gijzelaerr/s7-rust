@@ -94,12 +94,10 @@ fn main() {
         eprintln!("usage: stress HOST PORT SECONDS SEED");
         std::process::exit(2);
     };
-    let options = ConnectOptions {
-        port: port.parse().expect("PORT"),
-        connect_timeout: Duration::from_millis(500),
-        receive_timeout: Duration::from_millis(500),
-        ..ConnectOptions::default()
-    };
+    let options = ConnectOptions::new()
+        .port(port.parse().expect("PORT"))
+        .connect_timeout(Duration::from_millis(500))
+        .receive_timeout(Duration::from_millis(500));
     let end = Instant::now() + Duration::from_secs_f64(seconds.parse().expect("SECONDS"));
     let mut stress = Stress {
         state: seed

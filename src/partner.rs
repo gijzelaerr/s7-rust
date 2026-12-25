@@ -514,8 +514,9 @@ impl RecvState {
     }
 }
 
-/// Settings of a [`Partner`] connection.
+/// Settings of a [`Partner`] connection, `PartnerOptions::new().port(1102)` for example.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct PartnerOptions {
     /// The TCP port (102 on a PLC; python-snap7's `Partner` uses 1102).
     pub port: u16,
@@ -527,6 +528,62 @@ pub struct PartnerOptions {
     pub r_id: u32,
     pub connect_timeout: Duration,
     pub receive_timeout: Duration,
+}
+
+impl PartnerOptions {
+    /// The defaults; every setter below changes one of them.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The TCP port (102).
+    #[must_use]
+    pub fn port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
+
+    /// The local TSAP (0x0100).
+    #[must_use]
+    pub fn local_tsap(mut self, local_tsap: u16) -> Self {
+        self.local_tsap = local_tsap;
+        self
+    }
+
+    /// The remote TSAP (0x0102).
+    #[must_use]
+    pub fn remote_tsap(mut self, remote_tsap: u16) -> Self {
+        self.remote_tsap = remote_tsap;
+        self
+    }
+
+    /// The PDU length proposed (active) or accepted at most (passive): 480.
+    #[must_use]
+    pub fn pdu_length(mut self, pdu_length: u16) -> Self {
+        self.pdu_length = pdu_length;
+        self
+    }
+
+    /// The R-ID that BSEND and USEND frames carry (0).
+    #[must_use]
+    pub fn r_id(mut self, r_id: u32) -> Self {
+        self.r_id = r_id;
+        self
+    }
+
+    /// How long to wait for the TCP connection and its handshake (5 s).
+    #[must_use]
+    pub fn connect_timeout(mut self, connect_timeout: Duration) -> Self {
+        self.connect_timeout = connect_timeout;
+        self
+    }
+
+    /// How long to wait for data or an acknowledgement (5 s).
+    #[must_use]
+    pub fn receive_timeout(mut self, receive_timeout: Duration) -> Self {
+        self.receive_timeout = receive_timeout;
+        self
+    }
 }
 
 impl Default for PartnerOptions {

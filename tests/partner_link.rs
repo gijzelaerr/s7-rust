@@ -8,17 +8,10 @@ fn pair(passive_pdu: u16) -> (Partner, Partner) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = thread::spawn(move || {
-        let options = PartnerOptions {
-            pdu_length: passive_pdu,
-            ..PartnerOptions::default()
-        };
+        let options = PartnerOptions::new().pdu_length(passive_pdu);
         Partner::accept(&listener, options).unwrap()
     });
-    let options = PartnerOptions {
-        port,
-        r_id: 0x0102_0304,
-        ..PartnerOptions::default()
-    };
+    let options = PartnerOptions::new().port(port).r_id(0x0102_0304);
     let active = Partner::connect("127.0.0.1", options).unwrap();
     (active, server.join().unwrap())
 }

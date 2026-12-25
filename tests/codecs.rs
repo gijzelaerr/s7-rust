@@ -1,9 +1,11 @@
 //! Byte-exact checks of request encoders and reply decoders (the wider check is the
 //! s7-lean conformance corpus, run by CI through the decoder oracle).
 
-use s7::blocks::{self, BlockType};
-use s7::s7::{self as pdu, Area, MemoryRange};
-use s7::{hex, transport, userdata};
+use s7::Area;
+use s7::BlockType;
+use s7::internal::blocks;
+use s7::internal::pdu::{self, MemoryRange};
+use s7::internal::{hex, transport, userdata};
 
 #[test]
 fn db_read_request() {

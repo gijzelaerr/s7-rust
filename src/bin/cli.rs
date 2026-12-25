@@ -5,9 +5,9 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
+use s7::internal::hex;
 use s7::szl;
-use s7::userdata::CpuState;
-use s7::{Area, BlockType, Client, ConnectOptions, hex};
+use s7::{Area, BlockType, Client, ConnectOptions, CpuState};
 
 const USAGE: &str = "usage: s7-cli --host HOST [--port N] [--rack N] [--slot N] [--timeout-ms N]
               [--allow-write] COMMAND
@@ -475,12 +475,10 @@ fn run(args: &[String]) -> Fallible<()> {
     let slot = u8::try_from(o.slot).map_err(|_| "--slot is too large".to_string())?;
     eprintln!("s7-cli: experimental; not validated against any physical controller.");
     let timeout = Duration::from_millis(o.timeout_ms);
-    let options = ConnectOptions {
-        port: o.port as u16,
-        connect_timeout: timeout,
-        receive_timeout: timeout,
-        ..ConnectOptions::default()
-    };
+    let options = ConnectOptions::new()
+        .port(o.port as u16)
+        .connect_timeout(timeout)
+        .receive_timeout(timeout);
     let connect = || -> Fallible<Client> {
         Client::connect_with(&host, rack, slot, options.clone()).map_err(|e| {
             if slot == 1 {

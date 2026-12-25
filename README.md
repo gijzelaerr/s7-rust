@@ -3,8 +3,9 @@
 [![CI](https://github.com/gijzelaerr/s7-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/gijzelaerr/s7-rust/actions/workflows/ci.yml)
 
 An unofficial Rust implementation of the classic Siemens S7 protocol (S7-300/400, and PUT/GET access on
-S7-1200/1500), ported from [python-snap7](https://github.com/gijzelaerr/python-snap7). It is pure Rust with no
-dependencies:
+S7-1200/1500), ported from [python-snap7](https://github.com/gijzelaerr/python-snap7). It is pure Rust; the only
+dependency is `chrono`, for this machine's local time in `Client::set_plc_system_datetime`, and
+`default-features = false` leaves both out:
 
 - reads and writes data blocks, inputs, outputs, markers, counters and timers, split over as many requests as
   the negotiated PDU needs, and several items per request
@@ -21,7 +22,7 @@ dependencies:
   encodes and reads PROFINET DCP discovery frames
 - runs a server emulator (`s7::server::Server`) with python-snap7's behaviour, for tests without a PLC
 - has native Snap7's extras: asynchronous calls (`client.as_db_read(1, 0, 4)` returns a job to `wait` on),
-  `Client::exec_time`, offline block parsing (`blocks::decode_pg_block_info`), and server events, masks,
+  `Client::exec_time`, offline block parsing (`decode_pg_block_info`), and server events, masks,
   area locks, a read/write area callback and a client limit
 
 Every codec is checked against the [s7-lean](https://github.com/gijzelaerr/s7-lean) conformance corpus, and
@@ -57,6 +58,25 @@ fn main() -> Result<(), s7::Error> {
     let speed = client.read_tag("DB1:2:INT")?; // [Value::Int(..)]
     client.write_tag("DB1.DBX0.0:BOOL", &[s7::Value::Bool(true)])?;
     println!("{speed:?}");
+    Ok(())
+}
+```
+
+Options are set by name, and errors carry the code of the PLC:
+
+```rust
+use std::time::Duration;
+use s7::{Client, ConnectOptions, Error};
+
+fn main() -> Result<(), Error> {
+    let options = ConnectOptions::new().receive_timeout(Duration::from_secs(2)).auto_reconnect(true);
+    let mut client = Client::connect_with("192.168.0.10", 0, 1, options)?;
+    match client.db_read(1, 0, 4) {
+        Ok(data) => println!("{data:02x?}"),
+        Err(Error::ItemFailure { code: 0x0a, .. }) => println!("there is no DB 1"),
+        Err(Error::Plc { class, code }) => println!("refused: {class:#04x} {code:#04x}"),
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 ```

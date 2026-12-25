@@ -73,7 +73,7 @@ impl Client {
     }
 
     /// Read several tags in as few requests as possible: the tags are merged into ranges and
-    /// packed into PDUs by python-snap7's read optimizer ([`crate::optimizer`]).
+    /// packed into PDUs by python-snap7's read optimizer.
     pub fn read_tags(&mut self, tags: &[&str]) -> Result<Vec<Vec<Value>>, Error> {
         let parsed = tags
             .iter()

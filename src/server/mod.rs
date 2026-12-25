@@ -2,8 +2,8 @@
 //! communication, read and write var (one item or several), USER_DATA (block lists and info,
 //! SZL, clock, password), PLC control, upload and download jobs from registered memory areas.
 //!
-//! [`model`] and [`session`] are the s7-lean model of python-snap7's server without I/O;
-//! [`Server`] runs them for TCP clients, one thread per client. The areas and the CPU state
+//! Its core is the s7-lean model of python-snap7's server without I/O;
+//! [`Server`] runs it for TCP clients, one thread per client. The areas and the CPU state
 //! are shared by every client; an upload or download belongs to the client that started it.
 //! The clock it reports is this machine's clock in UTC.
 //!
@@ -19,8 +19,8 @@
 //! ```
 
 mod events;
-pub mod model;
-pub mod session;
+pub(crate) mod model;
+pub(crate) mod session;
 
 pub use self::events::{
     DEFAULT_MAX_CLIENTS, EVC_CLIENT_ADDED, EVC_CLIENT_DISCONNECTED, EVC_CLIENT_EXCEPTION,

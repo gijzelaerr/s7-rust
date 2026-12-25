@@ -13,7 +13,17 @@ use crate::transport::{IsoConnection, IsoSettings, Tsap};
 use crate::userdata::{self, CpuState, PlcDateTime, Szl, UserDataResponse};
 
 /// Connection parameters.
+///
+/// ```no_run
+/// use std::time::Duration;
+/// use s7::{Client, ConnectOptions};
+///
+/// let options = ConnectOptions::new().receive_timeout(Duration::from_secs(2)).auto_reconnect(true);
+/// let client = Client::connect_with("192.168.0.10", 0, 1, options)?;
+/// # Ok::<(), s7::Error>(())
+/// ```
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ConnectOptions {
     /// TCP port (102).
     pub port: u16,
@@ -33,6 +43,90 @@ pub struct ConnectOptions {
     pub auto_reconnect: bool,
     pub max_retries: u32,
     pub retry_delay: Duration,
+}
+
+impl ConnectOptions {
+    /// The defaults; every setter below changes one of them.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The TCP port (102).
+    #[must_use]
+    pub fn port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
+
+    /// The local TSAP (0x0100).
+    #[must_use]
+    pub fn local_tsap(mut self, local_tsap: u16) -> Self {
+        self.local_tsap = local_tsap;
+        self
+    }
+
+    /// A remote TSAP instead of the one derived from the connection type, rack and slot.
+    #[must_use]
+    pub fn remote_tsap(mut self, remote_tsap: Tsap) -> Self {
+        self.remote_tsap = Some(remote_tsap);
+        self
+    }
+
+    /// The connection type of the derived remote TSAP: 1 = PG, 2 = OP, 3 = S7 basic.
+    #[must_use]
+    pub fn connection_type(mut self, connection_type: u8) -> Self {
+        self.connection_type = connection_type;
+        self
+    }
+
+    /// The PDU length to propose (480).
+    #[must_use]
+    pub fn pdu_length(mut self, pdu_length: u16) -> Self {
+        self.pdu_length = pdu_length;
+        self
+    }
+
+    /// How long to wait for the TCP connection and its handshake (5 s).
+    #[must_use]
+    pub fn connect_timeout(mut self, connect_timeout: Duration) -> Self {
+        self.connect_timeout = connect_timeout;
+        self
+    }
+
+    /// How long to wait for a reply (5 s).
+    #[must_use]
+    pub fn receive_timeout(mut self, receive_timeout: Duration) -> Self {
+        self.receive_timeout = receive_timeout;
+        self
+    }
+
+    /// Route the connection through the gateway to this target (S7 routing).
+    #[must_use]
+    pub fn route(mut self, route: Target) -> Self {
+        self.route = Some(route);
+        self
+    }
+
+    /// Reconnect after a lost connection and retry the operation (reads only once a request was sent).
+    #[must_use]
+    pub fn auto_reconnect(mut self, auto_reconnect: bool) -> Self {
+        self.auto_reconnect = auto_reconnect;
+        self
+    }
+
+    /// How often a reconnection is tried again (3).
+    #[must_use]
+    pub fn max_retries(mut self, max_retries: u32) -> Self {
+        self.max_retries = max_retries;
+        self
+    }
+
+    /// The wait before the second attempt to reconnect (1 s); it doubles after each attempt.
+    #[must_use]
+    pub fn retry_delay(mut self, retry_delay: Duration) -> Self {
+        self.retry_delay = retry_delay;
+        self
+    }
 }
 
 impl Default for ConnectOptions {
@@ -1039,9 +1133,10 @@ impl Client {
         Ok(())
     }
 
-    /// Set the PLC clock to this machine's UTC time.
+    /// Set the PLC clock to this machine's local time.
+    #[cfg(feature = "local-time")]
     pub fn set_plc_system_datetime(&mut self) -> Result<(), Error> {
-        self.set_plc_datetime(&PlcDateTime::now_utc())
+        self.set_plc_datetime(&PlcDateTime::now_local())
     }
 
     /// Unlock a password-protected CPU for this session (at most 8 ASCII characters).
