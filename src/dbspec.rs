@@ -22,12 +22,15 @@ pub struct Entry {
 
 impl Entry {
     /// Where `Row.get_value` reads the member: the byte and, for a BOOL, the bit. `None`
-    /// when the member is a BOOL whose index has no bit.
+    /// when the member is a BOOL whose index has no bit, or a bit above 255.
     pub fn offset(&self) -> Option<(u64, Option<u8>)> {
         let index: Vec<char> = self.index.chars().collect();
         if self.datatype.chars().map(upper).eq("BOOL".chars()) {
             match split_on('.', &index).as_slice() {
-                [a, b] => Some((digits_value(a) as u64, Some(digits_value(b) as u8))),
+                [a, b] => Some((
+                    digits_value(a) as u64,
+                    Some(digits_value(b).try_into().ok()?),
+                )),
                 _ => None,
             }
         } else {

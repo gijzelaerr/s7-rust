@@ -14,6 +14,10 @@
   `server::model`, `server::session`) are private. What the API uses is in the crate root: `BlockCounts`, `BlockInfo`,
   `decode_pg_block_info`, `CpuState`, `PlcDateTime`, `Szl`, `Target`, `Tsap`, `remote_tsap`, `error_class_text` and
   `return_code_text`.
+- The client's timeout bounds a whole reply. Before, every byte or fragment that arrived restarted it, so a PLC that
+  trickled its reply could hold a call for minutes. `Partner::set_receive_timeout`
+  takes `&mut self` for it.
+- `dbspec::Entry::offset` gives `None` for a BOOL with a bit above 255; it cut the bit off, so `2.302` gave bit 46.
 - The client reassembles a PDU that the PLC splits over several COTP data TPDUs; before, it took the first part for
   the whole PDU.
 - A rack above 7, a slot above 31 or a remote TSAP that does not fit a connection request is refused; before, they

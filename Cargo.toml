@@ -30,3 +30,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"], opti
 [[bin]]
 name = "s7-cli"
 path = "src/bin/cli.rs"
+
+# integration/stress.py runs it; not part of the published crate.
+[[example]]
+name = "stress"
+path = "integration/stress_client.rs"

@@ -183,6 +183,8 @@ impl Default for IsoSettings {
 #[derive(Debug)]
 pub struct IsoConnection {
     stream: TcpStream,
+    /// How long a whole PDU may take.
+    receive_timeout: Duration,
     pub peer_reference: u16,
     pub tpdu_size: usize,
 }
@@ -228,6 +230,7 @@ impl IsoConnection {
             .map_err(Error::Io)?;
         let mut conn = IsoConnection {
             stream,
+            receive_timeout: settings.connect_timeout,
             peer_reference: 0,
             tpdu_size: 1 << settings.tpdu_size_exponent,
         };
@@ -253,9 +256,7 @@ impl IsoConnection {
         if let Some(size) = confirm.tpdu_size {
             conn.tpdu_size = size;
         }
-        conn.stream
-            .set_read_timeout(Some(settings.receive_timeout))
-            .map_err(Error::Io)?;
+        conn.set_receive_timeout(settings.receive_timeout)?;
         Ok(conn)
     }
 
@@ -272,6 +273,7 @@ impl IsoConnection {
             .map_err(Error::Io)?;
         let mut conn = IsoConnection {
             stream,
+            receive_timeout,
             peer_reference: 0,
             tpdu_size: 1024,
         };
@@ -288,19 +290,38 @@ impl IsoConnection {
         Ok(conn)
     }
 
-    pub fn set_receive_timeout(&self, timeout: Duration) -> Result<(), Error> {
+    pub fn set_receive_timeout(&mut self, timeout: Duration) -> Result<(), Error> {
         self.stream
             .set_read_timeout(Some(timeout))
-            .map_err(Error::Io)
+            .map_err(Error::Io)?;
+        self.receive_timeout = timeout;
+        Ok(())
     }
 
     fn write_all(&mut self, data: &[u8]) -> Result<(), Error> {
         self.stream.write_all(data).map_err(io_error)
     }
 
-    fn read_exact(&mut self, buf: &mut [u8], started: bool) -> Result<(), Error> {
+    /// Fill `buf` before `deadline`. The first read of a frame waits for the socket's own read
+    /// timeout; every later one only for what is left, so that a peer that sends a frame byte by
+    /// byte cannot hold the caller longer than the timeout.
+    fn read_exact(
+        &mut self,
+        buf: &mut [u8],
+        started: bool,
+        deadline: Instant,
+    ) -> Result<(), Error> {
         let mut filled = 0;
         while filled < buf.len() {
+            if started || filled > 0 {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(Error::Connection("timeout in the middle of a PDU".into()));
+                }
+                self.stream
+                    .set_read_timeout(Some(left))
+                    .map_err(Error::Io)?;
+            }
             match self.stream.read(&mut buf[filled..]) {
                 Ok(0) => return Err(Error::Connection("connection closed by peer".into())),
                 Ok(n) => filled += n,
@@ -308,7 +329,7 @@ impl IsoConnection {
                 Err(e) => {
                     let e = io_error(e);
                     if matches!(e, Error::Timeout) && (started || filled > 0) {
-                        return Err(Error::Connection("timeout in the middle of a frame".into()));
+                        return Err(Error::Connection("timeout in the middle of a PDU".into()));
                     }
                     return Err(e);
                 }
@@ -319,8 +340,17 @@ impl IsoConnection {
 
     /// Read one TPKT frame and return its payload (the COTP TPDU).
     pub fn read_tpkt(&mut self) -> Result<Vec<u8>, Error> {
+        let wait = self.stream.read_timeout().map_err(Error::Io)?;
+        let result = self.read_frame(false, Instant::now() + self.receive_timeout);
+        // an error of the read says more than one of a socket it has broken
+        let restored = self.stream.set_read_timeout(wait).map_err(Error::Io);
+        result.and_then(|v| restored.map(|()| v))
+    }
+
+    /// Read one frame; `started`: it continues a PDU, so the wait for it ends at `deadline` as well.
+    fn read_frame(&mut self, started: bool, deadline: Instant) -> Result<Vec<u8>, Error> {
         let mut header = [0u8; 4];
-        self.read_exact(&mut header, false)?;
+        self.read_exact(&mut header, started, deadline)?;
         if header[0] != 3 {
             return Err(Error::Connection(format!(
                 "invalid TPKT version: {}",
@@ -332,7 +362,7 @@ impl IsoConnection {
             return Err(Error::Connection("invalid TPKT length".into()));
         }
         let mut payload = vec![0u8; length - 4];
-        self.read_exact(&mut payload, true)?;
+        self.read_exact(&mut payload, true, deadline)?;
         Ok(payload)
     }
 
@@ -343,16 +373,20 @@ impl IsoConnection {
     }
 
     /// Receive one S7 PDU, reassembling it when the peer split it over several COTP data TPDUs.
+    /// The receive timeout bounds the whole PDU, however slowly it arrives.
     pub fn receive(&mut self) -> Result<Vec<u8>, Error> {
+        let wait = self.stream.read_timeout().map_err(Error::Io)?;
+        let result = self.read_pdu(Instant::now() + self.receive_timeout);
+        // an error of the read says more than one of a socket it has broken
+        let restored = self.stream.set_read_timeout(wait).map_err(Error::Io);
+        result.and_then(|v| restored.map(|()| v))
+    }
+
+    fn read_pdu(&mut self, deadline: Instant) -> Result<Vec<u8>, Error> {
         let mut pdu = Vec::new();
         let mut started = false;
         loop {
-            let tpdu = match self.read_tpkt() {
-                Err(Error::Timeout) if started => {
-                    return Err(Error::Connection("timeout in the middle of a PDU".into()));
-                }
-                other => other?,
-            };
+            let tpdu = self.read_frame(started, deadline)?;
             pdu.extend_from_slice(decode_cotp_data(&tpdu)?);
             if pdu.len() > MAX_REASSEMBLED {
                 return Err(Error::Connection(format!(
