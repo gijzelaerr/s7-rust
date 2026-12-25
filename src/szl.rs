@@ -2,7 +2,6 @@
 //!
 //! These getters are lenient on purpose (python-snap7's readings): they take the bytes
 //! `read_szl` returns, header included, and leave a field at its default when the bytes run out.
-//! The strict parsers the client's own operations use are in [`crate::userdata`].
 
 use crate::error::DecodeError;
 use crate::userdata::Szl;

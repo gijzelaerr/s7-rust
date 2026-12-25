@@ -2,9 +2,11 @@
 //! `name value` line per result. `integration/run.py` runs the same operations with
 //! python-snap7's client against python-snap7's emulator and compares the lines.
 
+use s7::internal::hex;
 use s7::logo::Logo;
-use s7::userdata::{CpuState, PlcDateTime};
-use s7::{Area, BlockType, Client, ConnectOptions, ReadItem, Value, WriteItem, hex};
+use s7::{
+    Area, BlockType, Client, ConnectOptions, CpuState, PlcDateTime, ReadItem, Value, WriteItem,
+};
 
 fn line(name: &str, value: impl std::fmt::Display) {
     println!("{name} {value}");
@@ -15,10 +17,7 @@ fn main() -> Result<(), s7::Error> {
         .nth(1)
         .and_then(|p| p.parse().ok())
         .expect("usage: emulator_check PORT");
-    let options = ConnectOptions {
-        port,
-        ..ConnectOptions::default()
-    };
+    let options = ConnectOptions::new().port(port);
     let mut c = Client::connect_with("127.0.0.1", 0, 1, options.clone())?;
     line("pdu", c.pdu_length());
     line("db_read", hex::encode(&c.db_read(1, 0, 16)?));

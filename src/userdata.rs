@@ -238,10 +238,7 @@ fn group_mismatch(type_group: u8, parameters: &[u8], data: &[u8]) -> DecodeError
                 && code != 0xff
                 && length == 0 =>
         {
-            DecodeError::remote(
-                JOB_HEADER_SIZE + 10,
-                format!("USER_DATA request failed with code {error}"),
-            )
+            DecodeError::plc(error)
         }
         _ => mismatch,
     }
@@ -340,10 +337,7 @@ pub fn decode_response(
     let error = p.u16()?;
     p.finish()?;
     if error != 0 {
-        return Err(DecodeError::remote(
-            JOB_HEADER_SIZE + 10,
-            format!("USER_DATA request failed with code {error}"),
-        ));
+        return Err(DecodeError::plc(error));
     }
     let data_offset = JOB_HEADER_SIZE + parameter_length;
     if data.len() < 4 {
@@ -360,10 +354,7 @@ pub fn decode_response(
     let null_ack =
         return_code == 0x0a && supports_null_acknowledgement(expected_group, expected_subfunction);
     if return_code != 0xff && !null_ack {
-        return Err(DecodeError::remote(
-            data_offset,
-            format!("USER_DATA item failed with code {return_code}"),
-        ));
+        return Err(DecodeError::Item { code: return_code });
     }
     if null_ack {
         if transport_size != 0 || payload_length != 0 || last != 0 {
@@ -722,6 +713,24 @@ impl PlcDateTime {
             millisecond: since.subsec_millis(),
             // 1970-01-01 was a Thursday (weekday 5 with 1 = Sunday).
             weekday: ((days + 4) % 7) as u32 + 1,
+        }
+    }
+
+    /// This machine's clock in its local time zone.
+    #[cfg(feature = "local-time")]
+    pub fn now_local() -> PlcDateTime {
+        use chrono::{Datelike, Timelike};
+        let now = chrono::Local::now();
+        PlcDateTime {
+            year: now.year().unsigned_abs(),
+            month: now.month(),
+            day: now.day(),
+            hour: now.hour(),
+            minute: now.minute(),
+            second: now.second(),
+            // chrono counts a leap second as 1000 to 1999 ms.
+            millisecond: now.timestamp_subsec_millis().min(999),
+            weekday: now.weekday().number_from_sunday(),
         }
     }
 

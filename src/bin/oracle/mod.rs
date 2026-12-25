@@ -4,9 +4,10 @@ mod devices;
 mod server;
 mod tags;
 
-use s7::blocks::{self, BlockType};
-use s7::{datetime, hex, routing, szl};
-use s7::{s7 as pdu, userdata};
+use s7::BlockType;
+use s7::internal::blocks;
+use s7::internal::{hex, pdu, routing, userdata};
+use s7::{datetime, szl};
 
 fn verdict<I: IntoIterator<Item = String>>(fields: I) -> String {
     let mut s = String::from("accept");

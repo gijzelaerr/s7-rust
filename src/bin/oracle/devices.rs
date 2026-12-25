@@ -1,10 +1,11 @@
 //! The LOGO!, Partner, PPI and discovery kinds.
 
 use super::{bytes_hex, payload, verdict};
+use s7::discovery;
+use s7::internal::hex;
 use s7::logo::{VmAddress, VmKind};
 use s7::partner::{Ack, BsendUnit, Frame, Outcome, RecvState, UsendFrame};
 use s7::ppi::{self, ExchangeError, Link, PpiArea, ReadError};
-use s7::{discovery, hex};
 
 fn utf8(h: &str) -> Option<String> {
     String::from_utf8(payload(h)?).ok()

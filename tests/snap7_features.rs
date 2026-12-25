@@ -6,9 +6,8 @@ use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use s7::blocks::{BlockInfo, decode_pg_block_info};
 use s7::server::{self, Event, MaskKind, Server};
-use s7::{Area, BlockType, Client, ConnectOptions, Error, Op};
+use s7::{Area, BlockInfo, BlockType, Client, ConnectOptions, Error, Op, decode_pg_block_info};
 
 fn pg_block(mc7: usize) -> Vec<u8> {
     let n = 36 + mc7 + 56;
@@ -77,10 +76,7 @@ impl Recorder {
 }
 
 fn connect(port: u16) -> Client {
-    let options = ConnectOptions {
-        port,
-        ..ConnectOptions::default()
-    };
+    let options = ConnectOptions::new().port(port);
     Client::connect_with("127.0.0.1", 0, 2, options).unwrap()
 }
 
@@ -172,11 +168,9 @@ fn server_events_masks_and_rw_callback() {
     // a client beyond the limit is refused
     assert!(!srv.set_max_clients(0));
     assert!(srv.set_max_clients(1));
-    let options = ConnectOptions {
-        port,
-        receive_timeout: Duration::from_secs(1),
-        ..ConnectOptions::default()
-    };
+    let options = ConnectOptions::new()
+        .port(port)
+        .receive_timeout(Duration::from_secs(1));
     assert!(Client::connect_with("127.0.0.1", 0, 2, options).is_err());
     assert!(events.has(server::EVC_CLIENT_NO_ROOM));
     drop(c);
@@ -216,7 +210,16 @@ fn async_jobs_exec_time_and_area_locks() {
     let (c, r) = job.wait();
     assert_eq!(r.unwrap(), vec![1, 2, 3, 4]);
     let (c, r) = c.as_db_read(99, 0, 1).wait();
-    assert!(matches!(r, Err(Error::Decode(_))), "{r:?}");
+    assert!(
+        matches!(
+            r,
+            Err(Error::ItemFailure {
+                index: 0,
+                code: 0x0a
+            })
+        ),
+        "{r:?}"
+    );
     assert_eq!(
         *ops.lock().unwrap(),
         vec![

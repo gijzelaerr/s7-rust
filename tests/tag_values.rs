@@ -1,4 +1,4 @@
-use s7::optimizer::{self, ReadItem};
+use s7::internal::optimizer::{self, ReadItem};
 use s7::tags::{Dialect, TagArea, parse_tag};
 use s7::tagvalue::{Value, decode_tag, encode_tag};
 

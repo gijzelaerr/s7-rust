@@ -10,10 +10,7 @@ fn start() -> (Server, Client) {
     server.register_area(Area::Inputs, 0, vec![0; 100]);
     server.register_area(Area::Outputs, 0, vec![0; 100]);
     let port = server.start("127.0.0.1:0").unwrap();
-    let options = ConnectOptions {
-        port,
-        ..ConnectOptions::default()
-    };
+    let options = ConnectOptions::new().port(port);
     let client = Client::connect_with("127.0.0.1", 0, 1, options).unwrap();
     (server, client)
 }
@@ -83,8 +80,8 @@ fn forcing_the_process_image() {
 
 #[test]
 fn process_image_partition_records() {
+    use s7::Szl;
     use s7::szl::{ProcessImagePartition, parse_process_image_partitions};
-    use s7::userdata::Szl;
     let szl = |id: u16, record_length: u16, record_count: u16, data: &[u8]| Szl {
         id,
         index: 0,

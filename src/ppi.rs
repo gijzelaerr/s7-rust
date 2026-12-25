@@ -584,9 +584,10 @@ impl<P: Read + Write> PpiClient<P> {
             return Err(DecodeError::field(14, "short read response").into());
         };
         if *code != 0xff {
-            return Err(
-                DecodeError::remote(14, format!("read item failed with code {code}")).into(),
-            );
+            return Err(Error::ItemFailure {
+                index: 0,
+                code: *code,
+            });
         }
         let declared = usize::from(u16::from_be_bytes([*l0, *l1]));
         let declared_ok = match transport {
