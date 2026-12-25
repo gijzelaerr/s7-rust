@@ -146,3 +146,68 @@ fn a_specification_with_an_impossible_bit_has_no_offset() {
     assert_eq!(entries[0].offset(), Some((2, Some(7))));
     assert_eq!(entries[1].offset(), None);
 }
+
+/// A PLC that grants `jobs` parallel jobs and a 240-byte PDU. It answers `total` reads, but only once as many as it
+/// takes are waiting, the last one first, and refuses the byte at `refuse`. Returns the most that were waiting.
+fn parallel_plc(listener: &TcpListener, jobs: usize, total: usize, refuse: Option<usize>) -> usize {
+    let (mut s, _) = listener.accept().unwrap();
+    read_frame(&mut s);
+    s.write_all(&frame(&[6, 0xd0, 0, 1, 0, 1, 0])).unwrap();
+    let setup = read_frame(&mut s);
+    let mut reply = vec![2, 0xf0, 0x80, 0x32, 3, 0, 0, setup[7], setup[8]];
+    let amq = jobs as u8;
+    reply.extend([0, 8, 0, 0, 0, 0, 0xf0, 0, 0, amq, 0, amq, 0, 240]);
+    s.write_all(&frame(&reply)).unwrap();
+    let (mut most, mut answered) = (0, 0);
+    while answered < total {
+        let waiting: Vec<_> = (0..jobs.min(total - answered))
+            .map(|_| read_frame(&mut s))
+            .collect();
+        most = most.max(waiting.len());
+        for request in waiting.iter().rev() {
+            let size = u16::from_be_bytes([request[19], request[20]]);
+            let start = u32::from_be_bytes([0, request[24], request[25], request[26]]) as usize / 8;
+            let end = start + usize::from(size);
+            let mut data = vec![0xff, 4];
+            data.extend((size * 8).to_be_bytes());
+            data.extend((start..end).map(|i| (i * 7) as u8));
+            if refuse.is_some_and(|byte| (start..end).contains(&byte)) {
+                data = vec![5, 0, 0, 0];
+            }
+            let mut reply = vec![2, 0xf0, 0x80, 0x32, 3, 0, 0, request[7], request[8], 0, 2];
+            reply.extend((data.len() as u16).to_be_bytes());
+            reply.extend([0, 0, 4, 1]);
+            reply.extend(data);
+            s.write_all(&frame(&reply)).unwrap();
+            answered += 1;
+        }
+    }
+    most
+}
+
+#[test]
+fn a_read_keeps_several_requests_on_their_way() {
+    let want: Vec<u8> = (0..2220).map(|i| (i * 7) as u8).collect(); // ten requests of 222 bytes
+    for jobs in [1, 3, 8] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let plc = thread::spawn(move || parallel_plc(&listener, jobs, 10, None));
+        let mut client = Client::connect_with("127.0.0.1", 0, 1, options(port)).unwrap();
+        assert_eq!(client.db_read(1, 0, want.len()).unwrap(), want);
+        assert_eq!(plc.join().unwrap(), jobs);
+    }
+}
+
+#[test]
+fn a_read_refused_in_the_middle_keeps_the_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let plc = thread::spawn(move || parallel_plc(&listener, 4, 8, Some(300)));
+    let mut client = Client::connect_with("127.0.0.1", 0, 1, options(port)).unwrap();
+    assert!(matches!(
+        client.db_read(1, 0, 4 * 222),
+        Err(Error::ItemFailure { .. })
+    ));
+    assert_eq!(client.db_read(1, 444, 4 * 222).unwrap()[0], (444 * 7) as u8);
+    plc.join().unwrap();
+}

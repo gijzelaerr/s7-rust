@@ -6,10 +6,22 @@ than one PDU), and every other area holds 100 bytes.
 """
 
 import socket
+import struct
 import sys
+from typing import Any
 
 from snap7.server import Server
 from snap7.type import SrvArea
+
+
+class ParallelServer(Server):
+    """Grants up to 8 parallel jobs, as a CPU does; python-snap7's server always grants 1."""
+
+    def _handle_setup_communication(self, request: dict[str, Any]) -> bytes:
+        reply = bytearray(super()._handle_setup_communication(request))
+        jobs = min(8, request["parameters"].get("max_amq_caller", 1))
+        reply[14:18] = struct.pack(">HH", jobs, jobs)
+        return bytes(reply)
 
 
 def free_port() -> int:
@@ -19,7 +31,7 @@ def free_port() -> int:
 
 
 def main() -> None:
-    server = Server(log=False)
+    server = ParallelServer(log=False)
     server.register_area(SrvArea.DB, 1, bytearray(bytes(range(256)) * 4))
     server.register_area(SrvArea.DB, 2, bytearray(65536))
     server.register_area(SrvArea.DB, 3, bytearray(100))
