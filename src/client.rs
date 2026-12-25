@@ -33,8 +33,12 @@ pub struct ConnectOptions {
     pub remote_tsap: Option<Tsap>,
     /// Connection type of the derived remote TSAP: 1 = PG, 2 = OP, 3 = S7 basic.
     pub connection_type: u8,
-    /// PDU length proposed in setup communication (480).
+    /// PDU length proposed in setup communication (960); the PLC grants at most its own.
     pub pdu_length: u16,
+    /// How many read requests may be on their way at once (8). It is proposed in setup communication and the PLC
+    /// grants at most its own number (an S7-1215C and an S7-1512SP: 3). 1 sends one request at a time, as writes
+    /// always go.
+    pub max_parallel: u16,
     pub connect_timeout: Duration,
     pub receive_timeout: Duration,
     /// Route the connection through the gateway to this target (S7 routing).
@@ -79,10 +83,17 @@ impl ConnectOptions {
         self
     }
 
-    /// The PDU length to propose (480).
+    /// The PDU length to propose (960).
     #[must_use]
     pub fn pdu_length(mut self, pdu_length: u16) -> Self {
         self.pdu_length = pdu_length;
+        self
+    }
+
+    /// How many read requests may be on their way at once (8), as far as the PLC grants it.
+    #[must_use]
+    pub fn max_parallel(mut self, max_parallel: u16) -> Self {
+        self.max_parallel = max_parallel;
         self
     }
 
@@ -136,7 +147,8 @@ impl Default for ConnectOptions {
             local_tsap: 0x0100,
             remote_tsap: None,
             connection_type: 1,
-            pdu_length: 480,
+            pdu_length: 960,
+            max_parallel: 8,
             connect_timeout: Duration::from_secs(5),
             receive_timeout: Duration::from_secs(5),
             route: None,
@@ -179,6 +191,8 @@ pub struct Client {
     remote: Tsap,
     connection: Option<IsoConnection>,
     pdu_length: usize,
+    /// How many read requests the PLC takes at once.
+    parallel: usize,
     reference: u16,
     exec_time: Duration,
     pub(crate) on_done: Option<crate::asynchronous::AsCallback>,
@@ -219,6 +233,7 @@ impl Client {
             remote,
             connection: None,
             pdu_length: 0,
+            parallel: 1,
             reference: 0,
             exec_time: Duration::ZERO,
             on_done: None,
@@ -255,13 +270,20 @@ impl Client {
         let mut conn = IsoConnection::connect(address.as_slice(), &settings)?;
         let reference = self.next_reference();
         let setup = s7::SetupCommunication {
+            max_amq_caller: self.options.max_parallel.max(1),
+            max_amq_callee: self.options.max_parallel.max(1),
             pdu_length: self.options.pdu_length,
-            ..Default::default()
         };
         conn.send(&s7::encode_setup_communication(reference, &setup)?)?;
         let reply = s7::decode_response(&conn.receive()?)?;
         let negotiated = s7::decode_setup_communication(reference, &reply)?;
         self.pdu_length = usize::from(negotiated.pdu_length);
+        self.parallel = usize::from(
+            negotiated
+                .max_amq_caller
+                .min(negotiated.max_amq_callee)
+                .clamp(1, setup.max_amq_caller),
+        );
         self.connection = Some(conn);
         Ok(())
     }
@@ -440,6 +462,99 @@ impl Client {
         Ok((response.reference, response))
     }
 
+    /// Send `count` read requests and hand each reply to `handle`, which may see them out of order. As many requests
+    /// are on their way at once as the PLC agreed to. After a connection lost with `auto_reconnect`, every request
+    /// is sent again.
+    fn read_jobs(
+        &mut self,
+        count: usize,
+        build: &dyn Fn(usize, u16) -> Result<Vec<u8>, Error>,
+        handle: &mut dyn FnMut(usize, s7::Response) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if self.connection.is_none() && self.options.auto_reconnect {
+            self.reconnect()?;
+        }
+        if count <= 1 || self.parallel <= 1 {
+            for i in 0..count {
+                let (_, response) = self.job(&|r| build(i, r), true)?;
+                handle(i, response)?;
+            }
+            return Ok(());
+        }
+        match self.read_jobs_once(count, build, handle) {
+            Err(e) if e.is_connection_lost() && self.options.auto_reconnect => {
+                self.reconnect()?;
+                self.read_jobs_once(count, build, handle)
+            }
+            other => other,
+        }
+    }
+
+    /// After a failure nothing more is sent, but the replies still on their way are read, so that the connection
+    /// stays usable; the failure of the earliest request is returned.
+    fn read_jobs_once(
+        &mut self,
+        count: usize,
+        build: &dyn Fn(usize, u16) -> Result<Vec<u8>, Error>,
+        handle: &mut dyn FnMut(usize, s7::Response) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let mut pending: Vec<(u16, usize)> = Vec::with_capacity(self.parallel);
+        let mut failure: Option<(usize, Error)> = None;
+        let fail = |i: usize, e: Error, failure: &mut Option<(usize, Error)>| {
+            if failure.as_ref().is_none_or(|(first, _)| i < *first) {
+                *failure = Some((i, e));
+            }
+        };
+        let (mut next, mut stale) = (0, 0);
+        loop {
+            let mut burst = Vec::new();
+            while next < count && failure.is_none() && pending.len() < self.parallel {
+                let reference = self.next_reference();
+                match build(next, reference) {
+                    Ok(request) => burst.push(request),
+                    Err(e) => {
+                        fail(next, e, &mut failure);
+                        break;
+                    }
+                }
+                pending.push((reference, next));
+                next += 1;
+            }
+            if pending.is_empty() {
+                return failure.map_or(Ok(()), |(_, e)| Err(e));
+            }
+            let conn = self.connection.as_mut().ok_or(Error::NotConnected)?;
+            let sent = if burst.is_empty() {
+                Ok(())
+            } else {
+                conn.send_all(&burst)
+            };
+            let result = sent.and_then(|()| conn.receive());
+            self.drop_lost_connection(&result);
+            let reply = result?;
+            let known = userdata::decode_pdu_reference(&reply)
+                .ok()
+                .and_then(|r| pending.iter().position(|&(p, _)| p == r));
+            let Some(position) = known else {
+                stale += 1;
+                if stale > 3 {
+                    let result = Err(Error::Connection("too many stale replies".into()));
+                    self.drop_lost_connection(&result);
+                    return result;
+                }
+                continue;
+            };
+            stale = 0;
+            let (_, i) = pending.swap_remove(position);
+            let handled = s7::decode_response(&reply)
+                .map_err(Error::from)
+                .and_then(|response| handle(i, response));
+            if let Err(e) = handled {
+                fail(i, e, &mut failure);
+            }
+        }
+    }
+
     /// Exchange a raw S7 PDU (python-snap7's `iso_exchange_buffer`): the reply PDU is returned unchecked.
     pub fn iso_exchange_buffer(&mut self, pdu: &[u8]) -> Result<Vec<u8>, Error> {
         let conn = self.connection.as_mut().ok_or(Error::NotConnected)?;
@@ -503,26 +618,24 @@ impl Client {
             count,
         })?;
         let chunk = self.read_chunk(area)?;
-        let mut result = Vec::with_capacity(count * area.element_size());
-        let mut done = 0;
-        while done < count {
-            let n = chunk.min(count - done);
-            let range = MemoryRange {
-                area,
-                db_number: db,
-                start: start + done,
-                count: n,
-            };
-            let (reference, response) =
-                self.job(&|r| Ok(s7::encode_area_read(r, &range)?), true)?;
-            result.extend(s7::decode_area_read(
-                reference,
-                area,
-                range.byte_size(),
-                &response,
-            )?);
-            done += n;
-        }
+        let width = area.element_size();
+        let part = |i: usize| MemoryRange {
+            area,
+            db_number: db,
+            start: start + i * chunk,
+            count: chunk.min(count - i * chunk),
+        };
+        let mut result = vec![0; count * width];
+        self.read_jobs(
+            count.div_ceil(chunk),
+            &|i, r| Ok(s7::encode_area_read(r, &part(i))?),
+            &mut |i, response| {
+                let size = part(i).byte_size();
+                let data = s7::decode_area_read(response.reference, area, size, &response)?;
+                result[i * chunk * width..][..size].copy_from_slice(&data);
+                Ok(())
+            },
+        )?;
         Ok(result)
     }
 
@@ -701,18 +814,24 @@ impl Client {
         if !batch.is_empty() {
             batches.push(batch);
         }
-        for b in batches {
-            let part: Vec<MemoryRange> = b.iter().map(|&i| ranges[i]).collect();
-            let (reference, response) =
-                self.job(&|r| Ok(s7::encode_area_read_many(r, &part)?), true)?;
-            let decoded = s7::decode_area_read_many(reference, &part, &response)?;
-            for (&i, d) in b.iter().zip(decoded) {
-                results[i] = Some(match d {
-                    ReadItemResult::Success(bytes) => Ok(bytes),
-                    ReadItemResult::Failure(code) => Err(Error::ItemFailure { index: i, code }),
-                });
-            }
-        }
+        let parts: Vec<Vec<MemoryRange>> = batches
+            .iter()
+            .map(|b| b.iter().map(|&i| ranges[i]).collect())
+            .collect();
+        self.read_jobs(
+            parts.len(),
+            &|n, r| Ok(s7::encode_area_read_many(r, &parts[n])?),
+            &mut |n, response| {
+                let decoded = s7::decode_area_read_many(response.reference, &parts[n], &response)?;
+                for (&i, d) in batches[n].iter().zip(decoded) {
+                    results[i] = Some(match d {
+                        ReadItemResult::Success(bytes) => Ok(bytes),
+                        ReadItemResult::Failure(code) => Err(Error::ItemFailure { index: i, code }),
+                    });
+                }
+                Ok(())
+            },
+        )?;
         for (i, slot) in results.iter_mut().enumerate() {
             if slot.is_none() {
                 let r = ranges[i];

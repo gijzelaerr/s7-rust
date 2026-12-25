@@ -13,6 +13,7 @@ pub const COTP_DR: u8 = 0x80;
 pub const COTP_DT: u8 = 0xf0;
 /// The most bytes [`IsoConnection::receive`] reassembles into one PDU.
 const MAX_REASSEMBLED: usize = 1 << 20;
+const RECEIVE_BUFFER: usize = 8192;
 const PARAM_TPDU_SIZE: u8 = 0xc0;
 const PARAM_CALLING_TSAP: u8 = 0xc1;
 const PARAM_CALLED_TSAP: u8 = 0xc2;
@@ -183,6 +184,9 @@ impl Default for IsoSettings {
 #[derive(Debug)]
 pub struct IsoConnection {
     stream: TcpStream,
+    /// What was received beyond the frame being read; `consumed` bytes of it are used.
+    buffer: Vec<u8>,
+    consumed: usize,
     /// How long a whole PDU may take.
     receive_timeout: Duration,
     pub peer_reference: u16,
@@ -230,6 +234,8 @@ impl IsoConnection {
             .map_err(Error::Io)?;
         let mut conn = IsoConnection {
             stream,
+            buffer: Vec::new(),
+            consumed: 0,
             receive_timeout: settings.connect_timeout,
             peer_reference: 0,
             tpdu_size: 1 << settings.tpdu_size_exponent,
@@ -273,6 +279,8 @@ impl IsoConnection {
             .map_err(Error::Io)?;
         let mut conn = IsoConnection {
             stream,
+            buffer: Vec::new(),
+            consumed: 0,
             receive_timeout,
             peer_reference: 0,
             tpdu_size: 1024,
@@ -313,6 +321,14 @@ impl IsoConnection {
     ) -> Result<(), Error> {
         let mut filled = 0;
         while filled < buf.len() {
+            let ready = &self.buffer[self.consumed..];
+            if !ready.is_empty() {
+                let n = ready.len().min(buf.len() - filled);
+                buf[filled..filled + n].copy_from_slice(&ready[..n]);
+                filled += n;
+                self.consumed += n;
+                continue;
+            }
             if started || filled > 0 {
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
@@ -322,9 +338,14 @@ impl IsoConnection {
                     .set_read_timeout(Some(left))
                     .map_err(Error::Io)?;
             }
-            match self.stream.read(&mut buf[filled..]) {
+            // take all that has arrived, so that a frame costs one system call and not two
+            self.consumed = 0;
+            self.buffer.resize(RECEIVE_BUFFER, 0);
+            let received = self.stream.read(&mut self.buffer);
+            self.buffer.truncate(*received.as_ref().unwrap_or(&0));
+            match received {
                 Ok(0) => return Err(Error::Connection("connection closed by peer".into())),
-                Ok(n) => filled += n,
+                Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => {
                     let e = io_error(e);
@@ -370,6 +391,15 @@ impl IsoConnection {
     pub fn send(&mut self, pdu: &[u8]) -> Result<(), Error> {
         let frame = encode_tpkt(&encode_cotp_data(pdu))?;
         self.write_all(&frame)
+    }
+
+    /// Send S7 PDUs, each in a COTP data TPDU of its own, with one write.
+    pub fn send_all(&mut self, pdus: &[Vec<u8>]) -> Result<(), Error> {
+        let mut frames = Vec::with_capacity(pdus.iter().map(|p| p.len() + 7).sum());
+        for pdu in pdus {
+            frames.extend(encode_tpkt(&encode_cotp_data(pdu))?);
+        }
+        self.write_all(&frames)
     }
 
     /// Receive one S7 PDU, reassembling it when the peer split it over several COTP data TPDUs.

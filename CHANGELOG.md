@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reading is up to 3 times as fast on an S7-1200 or S7-1500, for reads that take several requests. The client sends up
+  to 8 read requests before it waits for the first reply; the new `ConnectOptions::max_parallel` changes that, and the
+  PLC grants at most its own number (an S7-1215C and an S7-1512SP: 3). It asks for a PDU length of 960 instead of 480,
+  which halves the requests of a long read or write on an S7-1500. Writes still go one at a time.
 - Breaking: errors tell what the PLC answered. `Error::Plc { class, code }` is a refused request (0xd4 and 0x01 for
   0xD401) and `Error::ItemFailure { index, code }` a refused item, now also for a read or write of one item. Before,
   both were text in `Error::Decode(DecodeError::RemoteFailure { .. })`, which is gone.
