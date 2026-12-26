@@ -55,6 +55,8 @@
   without the SZL header, as python-snap7 does.
 - `integration/snap7_compat.py` (in CI) runs native Snap7's client against the Rust server and `s7-cli` against
   Snap7's server.
+- `Tag::to_plc4x` keeps the number of elements of a BOOL array. `DB1.DBX9.4:BOOL[6]` was written as
+  `DB1.DBX9.4:BOOL`, which reads back as a single bit.
 
 ## 0.1.0 (2026-12-21)
 

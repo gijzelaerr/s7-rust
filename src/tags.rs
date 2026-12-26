@@ -248,12 +248,24 @@ impl Tag {
         let bool_type = self.datatype == BOOL;
         match (self.area, bool_type) {
             (TagArea::DataBlock, true) => {
-                format!("DB{}.DBX{}.{}:BOOL", self.db, self.offset, self.bit)
+                format!(
+                    "DB{}.DBX{}.{}:{}",
+                    self.db,
+                    self.offset,
+                    self.bit,
+                    self.type_part()
+                )
             }
             (TagArea::DataBlock, false) => {
                 format!("DB{}:{}:{}", self.db, self.offset, self.type_part())
             }
-            (_, true) => format!("{}{}.{}:BOOL", self.area_prefix(), self.offset, self.bit),
+            (_, true) => format!(
+                "{}{}.{}:{}",
+                self.area_prefix(),
+                self.offset,
+                self.bit,
+                self.type_part()
+            ),
             (_, false) => format!("{}{}:{}", self.area_prefix(), self.offset, self.type_part()),
         }
     }

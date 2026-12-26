@@ -17,6 +17,9 @@ fn both_dialects_parse_to_the_same_tag() {
     let (_, r) = parse_tag("DB1:10:REAL[5]", true).unwrap();
     assert_eq!((r.count, r.size()), (5, Some(20)));
     assert_eq!(r.to_nodes7(), None);
+    for address in ["DB1.DBX9.4:BOOL[6]", "M9.4:BOOL[6]", "I0.0:BOOL[16]"] {
+        assert_eq!(parse_tag(address, true).unwrap().1.to_plc4x(), address);
+    }
 }
 
 #[test]
